@@ -158,6 +158,16 @@ fn make_transport_config(
                     .tradeoff(0.8); // 0.5 功率最优；越小越看重时延，越大越看重吞吐；范围 [0.01, 0.995]
                 Arc::new(cfg)
             }
+            "copa-auto-v4" | "copa-auto-v4-nc" => {
+                let mut cfg = match cc_name.as_str() {
+                    "copa-auto-v4" => quinn::congestion::CopaAutoV4Config::default(),
+                    "copa-auto-v4-nc" => quinn::congestion::CopaAutoV4Config::copa_auto_v4_nc(),
+                    _ => unreachable!(),
+                };
+                cfg.jitter_floor_ms(-1.0) // < 0 开启 PROBE_EMPTY 在线探测；0 固定为 0 ms；> 0 固定为对应 ms（如 10.0）
+                    .tradeoff(0.8); // 0.5 功率最优；越小越看重时延，越大越看重吞吐；范围 [0.01, 0.995]
+                Arc::new(cfg)
+            }
             other => {
                 warn!(
                     "unknown congestion controller '{}', falling back to bbrv1",

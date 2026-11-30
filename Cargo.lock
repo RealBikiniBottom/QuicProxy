@@ -3005,7 +3005,7 @@ dependencies = [
 [[package]]
 name = "quinn"
 version = "0.12.0"
-source = "git+https://github.com/JimmyHuang454/quinn-jls?branch=jls-main#c17c42d784521719b631b269f61d12d26b6f350b"
+source = "git+https://github.com/JimmyHuang454/quinn-jls?branch=jls-main#882e192a71073850f0c8e9495bdf014669e46488"
 dependencies = [
  "bytes",
  "cfg_aliases",
@@ -3046,7 +3046,7 @@ dependencies = [
 [[package]]
 name = "quinn-proto"
 version = "0.12.0"
-source = "git+https://github.com/JimmyHuang454/quinn-jls?branch=jls-main#c17c42d784521719b631b269f61d12d26b6f350b"
+source = "git+https://github.com/JimmyHuang454/quinn-jls?branch=jls-main#882e192a71073850f0c8e9495bdf014669e46488"
 dependencies = [
  "bytes",
  "getrandom 0.4.3",
@@ -3081,7 +3081,7 @@ dependencies = [
 [[package]]
 name = "quinn-udp"
 version = "0.6.3"
-source = "git+https://github.com/JimmyHuang454/quinn-jls?branch=jls-main#c17c42d784521719b631b269f61d12d26b6f350b"
+source = "git+https://github.com/JimmyHuang454/quinn-jls?branch=jls-main#882e192a71073850f0c8e9495bdf014669e46488"
 dependencies = [
  "cfg_aliases",
  "libc",
