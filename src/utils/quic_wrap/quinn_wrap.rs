@@ -143,21 +143,6 @@ fn make_transport_config(
             "newreno" => Arc::new(quinn::congestion::NewRenoConfig::default()),
             "copa" => Arc::new(quinn::congestion::CopaConfig::default()),
             "copa-nc" => Arc::new(quinn::congestion::CopaConfig::copa_nc()),
-            "copa-auto-v3" | "copa-auto-v3-nc" | "copa-auto-v3a" | "copa-auto-v3a-nc"
-            | "copa-auto-v3b" | "copa-auto-v3b-nc" => {
-                let mut cfg = match cc_name.as_str() {
-                    "copa-auto-v3" => quinn::congestion::CopaAutoV3Config::default(),
-                    "copa-auto-v3-nc" => quinn::congestion::CopaAutoV3Config::copa_auto_v3_nc(),
-                    "copa-auto-v3a" => quinn::congestion::CopaAutoV3Config::copa_auto_v3a(),
-                    "copa-auto-v3a-nc" => quinn::congestion::CopaAutoV3Config::copa_auto_v3a_nc(),
-                    "copa-auto-v3b" => quinn::congestion::CopaAutoV3Config::copa_auto_v3b(),
-                    "copa-auto-v3b-nc" => quinn::congestion::CopaAutoV3Config::copa_auto_v3b_nc(),
-                    _ => unreachable!(),
-                };
-                cfg.jitter_floor_ms(-1.0) // < 0 开启 PROBE_EMPTY 在线探测；0 固定为 0 ms；> 0 固定为对应 ms（如 10.0）
-                    .tradeoff(0.8); // 0.5 功率最优；越小越看重时延，越大越看重吞吐；范围 [0.01, 0.995]
-                Arc::new(cfg)
-            }
             "copa-auto-v4" | "copa-auto-v4-nc" => {
                 let mut cfg = match cc_name.as_str() {
                     "copa-auto-v4" => quinn::congestion::CopaAutoV4Config::default(),
@@ -166,6 +151,16 @@ fn make_transport_config(
                 };
                 cfg.jitter_floor_ms(-1.0) // < 0 开启 PROBE_EMPTY 在线探测；0 固定为 0 ms；> 0 固定为对应 ms（如 10.0）
                     .tradeoff(0.8); // 0.5 功率最优；越小越看重时延，越大越看重吞吐；范围 [0.01, 0.995]
+                Arc::new(cfg)
+            }
+            "copa-auto-v5" | "copa-auto-v5-nc" => {
+                let mut cfg = match cc_name.as_str() {
+                    "copa-auto-v5" => quinn::congestion::CopaAutoV5Config::default(),
+                    "copa-auto-v5-nc" => quinn::congestion::CopaAutoV5Config::copa_auto_v5_nc(),
+                    _ => unreachable!(),
+                };
+                cfg.jitter_floor_ms(-1.0) // < 0 开启 PROBE_RTT 在线探测；0 固定为 0 ms；> 0 固定为对应 ms（如 10.0）
+                    .tradeoff(0.9); // 0.5 功率最优；越小越看重时延，越大越看重吞吐；范围 [0.01, 0.995]
                 Arc::new(cfg)
             }
             other => {
