@@ -796,6 +796,52 @@ jobs:
           sed -i "s/static const String currentCoreVersion = '[^']*';/static const String currentCoreVersion = '${VERSION_STR}';/" "$VPN_SERVICE_PATH"
           echo "✓ Updated core version to ${VERSION_STR} in Flutter code"
 
+      - name: Configure Gradle Google Maven Central mirror
+        run: |
+          GRADLE_INIT_DIR="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$GRADLE_INIT_DIR"
+          cat > "$GRADLE_INIT_DIR/maven-mirror.gradle" << 'EOF'
+          def googleMavenCentral = "https://maven-central.storage-download.googleapis.com/maven2/"
+
+          def rewriteMavenCentral = { RepositoryHandler repos ->
+              repos.all { ArtifactRepository repo ->
+                  if (repo instanceof MavenArtifactRepository && repo.url != null) {
+                      def url = repo.url.toString()
+                      if (url.startsWith("https://repo.maven.apache.org/maven2")
+                              || url.startsWith("http://repo.maven.apache.org/maven2")
+                              || url.startsWith("https://repo1.maven.org/maven2")
+                              || url.startsWith("http://repo1.maven.org/maven2")) {
+                          repo.setUrl(googleMavenCentral)
+                      }
+                  }
+              }
+          }
+
+          // Prepend Google's mirror before gradlePluginPortal() so included builds
+          // (such as Flutter's :gradle) do not redirect to rate-limited repo.maven.apache.org.
+          gradle.beforeSettings { settings ->
+              settings.pluginManagement {
+                  repositories {
+                      google()
+                      maven {
+                          name = "GoogleMavenCentralMirror"
+                          url = googleMavenCentral
+                      }
+                      gradlePluginPortal()
+                  }
+                  rewriteMavenCentral(repositories)
+              }
+              settings.dependencyResolutionManagement {
+                  rewriteMavenCentral(repositories)
+              }
+          }
+
+          gradle.allprojects { project ->
+              rewriteMavenCentral(project.buildscript.repositories)
+              rewriteMavenCentral(project.repositories)
+          }
+          EOF
+
       - name: Build Flutter APK
         working-directory: ./src/premium/quicproxy_flutter
         run: flutter build apk --release
