@@ -41,7 +41,7 @@
 在 Linux 服务器上运行以下命令，一键安装：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RealBikiniBottom/QuicProxy/master/server_install.sh | sudo bash
+curl -fsSL https://web.quicproxy.org/server_install.sh | sudo bash
 ```
 
 脚本会自动完成，输出[订阅链接](https://github.com/RealBikiniBottom/QuicProxy/discussions/2)，复制粘贴到客户端即可使用。具体使用教程参考[这里](./doc/server.md)。

@@ -9,10 +9,16 @@ Deploy a QuicProxy node on a VPS and generate a subscription link for clients.
 ## One-Click Setup
 
 ```bash
+curl -fsSL https://web.quicproxy.org/server_install.sh | sudo bash
+```
+
+If the official site is unreachable, fall back to GitHub:
+
+```bash
 curl -fsSL https://raw.githubusercontent.com/RealBikiniBottom/QuicProxy/master/server_install.sh | sudo bash
 ```
 
-The script interactively asks which protocols to enable, then completes the installation automatically.
+Set `MIRROR=auto|web|github` to choose the download source (default `auto`: official site first, falling back to GitHub). The script interactively asks which protocols to enable, then completes the installation automatically.
 
 ## Supported Protocols
 

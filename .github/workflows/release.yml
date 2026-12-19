@@ -512,7 +512,9 @@ jobs:
           node-version: "24"
 
       - name: Prepare web download assets directory
-        run: mkdir -p src/premium/web/static/assets
+        run: |
+          mkdir -p src/premium/web/static/assets
+          cp server_install.sh src/premium/web/static/server_install.sh
 
       - uses: actions/download-artifact@v4
         with:
@@ -576,8 +578,8 @@ jobs:
           echo "RELEASE_PUBLISHED_AT=${PUBLISHED_AT}" >> $GITHUB_ENV
           echo "✓ Release metadata: version=${VERSION_TAG}, publishedAt=${PUBLISHED_AT}"
 
-          # 确保 data 目录存在
           mkdir -p src/premium/web/src/data
+          printf '%s\n' "${VERSION_TAG}" > src/premium/web/static/assets/version.txt
 
           # 基于下载产物生成版本元数据，包含真实文件大小，供 web 构建时使用
           VERSION_TAG="$VERSION_TAG" PUBLISHED_AT="$PUBLISHED_AT" node <<'EOF'
@@ -632,9 +634,11 @@ jobs:
             }),
           };
 
-          fs.writeFileSync(outputPath, `${JSON.stringify(metadata, null, 2)}\n`, 'utf8');
+          const serialized = `${JSON.stringify(metadata, null, 2)}\n`;
+          fs.writeFileSync(outputPath, serialized, 'utf8');
+          fs.writeFileSync(path.join(assetsDir, 'release-metadata.json'), serialized, 'utf8');
           EOF
-          echo "✓ Generated release-metadata.json"
+          echo "✓ Generated release-metadata.json and version.txt"
 
       - name: Build web
         working-directory: ./src/premium/web

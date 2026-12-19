@@ -9,10 +9,16 @@
 ## 一键搭建
 
 ```bash
+curl -fsSL https://web.quicproxy.org/server_install.sh | sudo bash
+```
+
+官网访问不畅时，可改用 GitHub 源拉取脚本：
+
+```bash
 curl -fsSL https://raw.githubusercontent.com/RealBikiniBottom/QuicProxy/master/server_install.sh | sudo bash
 ```
 
-脚本会交互式询问需要启用的协议，然后自动完成安装。
+可用环境变量 `MIRROR=auto|web|github` 指定下载源，默认 `auto`（官网优先，失败自动回退 GitHub）。脚本会交互式询问需要启用的协议，然后自动完成安装。
 
 ## 支持的协议
 

@@ -15,9 +15,16 @@ BIN_PATH="${INSTALL_DIR}/quicproxy"
 SERVICE_NAME="quicproxy"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 API_STATE_FILE="${INSTALL_DIR}/.core_api"
+WEB_BASE="${WEB_BASE:-https://web.quicproxy.org}"
+CDN_ASSET_BASE="${CDN_ASSET_BASE:-${WEB_BASE}/assets}"
+WEB_VERSION_URL="${CDN_ASSET_BASE}/version.txt"
+WEB_INTRO_URL="${WEB_BASE}/docs/intro"
+MIRROR="${MIRROR:-auto}"
 GITHUB_API="https://api.github.com/repos/${REPO}/releases/latest"
-DOWNLOAD_URL="https://github.com/${REPO}/releases/latest/download/quicproxy-core-linux-x64.tar.gz"
 
+TAG_NAME=""
+ARCH=""
+ARCH_TARGET=""
 TMPDIR=""
 
 log_info()  { echo -e "${GREEN}[INFO]${NC}  $*"; }
@@ -100,40 +107,211 @@ stop_existing_process() {
   fi
 }
 
+normalize_mirror() {
+  case "$MIRROR" in
+    auto|web|github) ;;
+    cdn) MIRROR="web" ;;
+    gh)  MIRROR="github" ;;
+    *)
+      log_error "无效的下载源: ${MIRROR}"
+      log_info "支持的值: auto, web, github"
+      exit 1
+      ;;
+  esac
+
+  if [[ "$MIRROR" == "web" ]] && [[ -n "${VERSION:-}" ]]; then
+    log_error "官网源仅提供最新版本，指定 VERSION=${VERSION} 时请使用 MIRROR=github 或 MIRROR=auto"
+    exit 1
+  fi
+}
+
+detect_arch() {
+  log_step "检测 CPU 架构..."
+
+  local machine
+  machine=$(uname -m)
+
+  case "$machine" in
+    x86_64|amd64)
+      ARCH="x64"
+      ARCH_TARGET="linux-x64"
+      ;;
+    aarch64|arm64)
+      ARCH="arm64"
+      ARCH_TARGET="linux-arm64"
+      ;;
+    armv7l|armv6l|arm)
+      ARCH="arm32"
+      ARCH_TARGET="linux-arm32"
+      ;;
+    *)
+      log_error "不支持的 CPU 架构: ${machine}"
+      log_info "支持的架构: x86_64, aarch64, armv7l"
+      exit 1
+      ;;
+  esac
+
+  log_info "检测到架构: ${machine} → ${ARCH_TARGET}"
+}
+
+detect_version_from_web() {
+  local ver
+  ver=$(curl -sfL --connect-timeout 10 --max-time 15 "$WEB_VERSION_URL" 2>/dev/null | tr -d '[:space:]' || true)
+  if [[ "$ver" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+    echo "v${ver#v}"
+    return 0
+  fi
+
+  # Fallback for releases deployed before version.txt existed.
+  ver=$(curl -sfL --connect-timeout 10 --max-time 20 "$WEB_INTRO_URL" 2>/dev/null \
+    | grep -oE '当前版本[^<]*(<!--[^>]*-->)?[[:space:]]*<code>v[0-9]+\.[0-9]+\.[0-9]+[^<]*</code>' \
+    | head -n 1 \
+    | sed -n 's/.*<code>\([^<]*\)<\/code>.*/\1/p' || true)
+  if [[ -n "$ver" ]]; then
+    echo "$ver"
+    return 0
+  fi
+
+  return 1
+}
+
+detect_version_from_github() {
+  # Prefer redirect Location over the API to avoid unauthenticated rate limits.
+  local location
+  location=$(curl -sI --connect-timeout 10 --max-time 20 "https://github.com/${REPO}/releases/latest" 2>/dev/null \
+    | tr -d '\r' | awk 'tolower($1)=="location:" {print $2}' | tail -1 || true)
+  if [[ "$location" == */releases/tag/* ]]; then
+    echo "${location##*/}"
+    return 0
+  fi
+
+  local api_response tag
+  api_response=$(curl -sfL --connect-timeout 10 --max-time 20 "$GITHUB_API" 2>/dev/null || true)
+  tag=$(echo "$api_response" | grep -o '"tag_name": *"[^"]*"' | head -1 | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/' || true)
+  if [[ -n "$tag" ]]; then
+    echo "$tag"
+    return 0
+  fi
+
+  return 1
+}
+
 detect_latest_version() {
   log_step "检测最新版本..."
 
-  local api_response
-  api_response=$(curl -sfL --connect-timeout 10 --max-time 30 "$GITHUB_API" 2>/dev/null) || {
-    log_error "无法访问 GitHub API, 请检查网络连接"
-    log_info "你也可以手动指定版本: VERSION=v1.0.0 sudo bash server_install.sh"
-    exit 1
-  }
-
-  TAG_NAME=$(echo "$api_response" | grep -o '"tag_name": *"[^"]*"' | head -1 | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/')
-
-  if [[ -z "$TAG_NAME" ]]; then
-    log_error "解析 GitHub API 响应失败"
-    exit 1
+  if [[ -n "${VERSION:-}" ]]; then
+    TAG_NAME="$VERSION"
+    log_info "使用指定版本: ${TAG_NAME}"
+    return
   fi
 
-  log_info "最新版本: ${TAG_NAME}"
+  TAG_NAME=""
+
+  case "$MIRROR" in
+    web)
+      TAG_NAME=$(detect_version_from_web || true)
+      ;;
+    github)
+      TAG_NAME=$(detect_version_from_github || true)
+      ;;
+    *)
+      TAG_NAME=$(detect_version_from_web || true)
+      if [[ -z "$TAG_NAME" ]]; then
+        TAG_NAME=$(detect_version_from_github || true)
+      fi
+      ;;
+  esac
+
+  if [[ -n "$TAG_NAME" ]]; then
+    log_info "最新版本: ${TAG_NAME}"
+  else
+    log_warn "未能探测到最新版本号，将直接尝试下载最新版本"
+  fi
+}
+
+build_web_download_url() {
+  local asset_name="$1"
+  # Official site only hosts the latest release.
+  [[ -z "${VERSION:-}" ]] || return 1
+  echo "${CDN_ASSET_BASE}/${asset_name}"
+}
+
+build_github_download_url() {
+  local asset_name="$1"
+  if [[ -n "${TAG_NAME:-}" ]]; then
+    echo "https://github.com/${REPO}/releases/download/${TAG_NAME}/${asset_name}"
+  else
+    echo "https://github.com/${REPO}/releases/latest/download/${asset_name}"
+  fi
+}
+
+build_download_urls() {
+  local asset_name="$1"
+  local web_url=""
+  local gh_url=""
+  web_url=$(build_web_download_url "$asset_name" || true)
+  gh_url=$(build_github_download_url "$asset_name")
+
+  case "$MIRROR" in
+    web)
+      [[ -n "$web_url" ]] && echo "$web_url"
+      ;;
+    github)
+      echo "$gh_url"
+      ;;
+    *)
+      [[ -n "$web_url" ]] && echo "$web_url"
+      echo "$gh_url"
+      ;;
+  esac
+}
+
+verify_tarball() {
+  tar tzf "$1" &>/dev/null
+}
+
+download_with_fallback() {
+  local output="$1"
+  local verify_fn="$2"
+  local max_time="$3"
+  shift 3
+
+  local url
+  for url in "$@"; do
+    log_info "下载: ${url}"
+    rm -f "$output"
+    if curl -fSL --connect-timeout 10 --max-time "$max_time" --retry 2 --retry-delay 1 \
+        -o "$output" "$url"; then
+      if "$verify_fn" "$output"; then
+        return 0
+      fi
+      log_warn "文件校验失败，换下一个下载源"
+    else
+      log_warn "下载失败，换下一个下载源"
+    fi
+  done
+  return 1
 }
 
 download_and_extract() {
-  log_step "下载并解压..."
+  log_step "下载并解压 (${ARCH_TARGET})..."
 
+  local asset_name="quicproxy-core-${ARCH_TARGET}.tar.gz"
   local tarball="${TMPDIR}/quicproxy.tar.gz"
+  local urls=()
+  local url
+  while IFS= read -r url; do
+    [[ -n "$url" ]] && urls+=("$url")
+  done < <(build_download_urls "$asset_name")
 
-  log_info "正在下载 quicproxy-core (${TAG_NAME})..."
-  curl -fSL --connect-timeout 10 --max-time 300 -o "$tarball" "$DOWNLOAD_URL" || {
-    log_error "下载失败"
+  if [[ ${#urls[@]} -eq 0 ]]; then
+    log_error "没有可用的下载地址 (MIRROR=${MIRROR}, VERSION=${VERSION:-latest})"
     exit 1
-  }
+  fi
 
-  log_info "校验文件..."
-  if ! tar tzf "$tarball" &>/dev/null; then
-    log_error "下载的文件损坏, 请重试"
+  log_info "正在下载 ${asset_name} (${TAG_NAME:-latest})..."
+  if ! download_with_fallback "$tarball" verify_tarball 300 "${urls[@]}"; then
+    log_error "所有下载源均失败, 请检查网络或版本号"
     exit 1
   fi
 
@@ -267,7 +445,6 @@ check_tcp_port_free() {
 }
 
 find_free_tcp_port() {
-  # 在候选端口列表中找到首个空闲 TCP 端口，并避开已分配的端口
   local exclude_a="${1:-}"
   local exclude_b="${2:-}"
   local candidates=(443 8443 5443)
@@ -279,7 +456,6 @@ find_free_tcp_port() {
       return 0
     fi
   done
-  # 候选耗尽后，从基准端口向后偏移寻找
   local base="${exclude_a:-443}"
   for offset in 1 2 3 11 21 31 41 51 101 201; do
     local candidate=$((base + offset))
@@ -305,7 +481,6 @@ find_free_udp_port() {
 }
 
 find_free_api_port() {
-  # Core API 使用独立 TCP 端口，避开已分配的 anytls / trojan 端口
   local exclude_a="${1:-}"
   local exclude_b="${2:-}"
   local candidates=(8080 8081 8443 9090 10080 18080 28080 38080)
@@ -373,8 +548,7 @@ detect_available_port() {
   TROJAN_PORT=""
 
   if [[ -n "${PORT:-}" ]]; then
-    # 手动指定端口时，shadowquic 用 UDP，可与一个 TCP 协议共用；
-    # anytls-jls / trojan 均为 TCP，若都启用则必须分配不同端口
+    # shadowquic uses UDP and can share PORT with one TCP protocol; anytls-jls and trojan need distinct TCP ports.
     if [[ "${ENABLE_SHADOWQUIC:-}" == "yes" ]]; then
       SQ_PORT="$PORT"
       log_info "shadowquic(UDP) → ${SQ_PORT} (手动指定)"
@@ -385,7 +559,6 @@ detect_available_port() {
     fi
     if [[ "${ENABLE_TROJAN:-}" == "yes" ]]; then
       if [[ "${ENABLE_ANYTLS:-}" == "yes" ]]; then
-        # 必须为 trojan 另找一个 TCP 端口，避免与 anytls-jls 冲突
         local trojan_port
         trojan_port=$(find_free_tcp_port "$ANYTLS_PORT") || {
           log_error "无法为 trojan 找到空闲 TCP 端口 (anytls-jls 已占用 ${ANYTLS_PORT})"
@@ -399,7 +572,6 @@ detect_available_port() {
       fi
     fi
   else
-    # 自动检测：UDP 与 TCP 互不冲突，但 anytls-jls / trojan 必须各自占用不同 TCP 端口
     if [[ "${ENABLE_SHADOWQUIC:-}" == "yes" ]]; then
       local sq_port
       sq_port=$(find_free_udp_port) || {
@@ -522,7 +694,7 @@ detect_server_ip() {
     exit 1
   fi
 
-  # 保留 SERVER_IP，兼容国家检测及脚本的原有调用方式。
+  # Keep SERVER_IP for country detection and backwards compatibility.
   SERVER_IP="${SERVER_IPV4:-$SERVER_IPV6}"
 }
 
@@ -536,14 +708,13 @@ detect_server_country() {
 
   local country=""
 
-  # 优先用 ipinfo.io（有免费额度），备选 ip-api.com
   if [[ -n "${SERVER_IPV4:-}" ]]; then
     country=$(curl -sf4 --connect-timeout 5 --max-time 10 "https://ipinfo.io/${SERVER_IPV4}/country" 2>/dev/null | tr -d '[:space:]' || true)
     if [[ -z "$country" ]]; then
       country=$(curl -sf4 --connect-timeout 5 --max-time 10 "http://ip-api.com/line/${SERVER_IPV4}?fields=countryCode" 2>/dev/null | tr -d '[:space:]' || true)
     fi
   else
-    # 仅 IPv6 的服务器直接通过 IPv6 出口查询本机国家，避免把裸 IPv6 拼入 URL 路径。
+    # Query via IPv6 egress directly so a bare IPv6 address is not interpolated into the URL path.
     country=$(curl -sf6 --connect-timeout 5 --max-time 10 "https://ipinfo.io/country" 2>/dev/null | tr -d '[:space:]' || true)
   fi
 
@@ -562,7 +733,7 @@ write_server_config() {
 
   local sni="www.apple.com"
 
-  # 订阅对外地址：同时写入 IPv6 与 IPv4（如有），IPv6 排在前面
+  # Prefer IPv6 before IPv4 when both are available.
   local sub_hosts=""
   if [[ -n "${SERVER_IPV6:-}" ]]; then
     sub_hosts="\"${SERVER_IPV6}\""
@@ -582,7 +753,6 @@ write_server_config() {
 
   local port="${SQ_PORT}"
 
-  # 计算启用的协议列表，用于逗号控制
   local enabled=()
   $sq_enabled && enabled+=("sq")
   $anytls_enabled && enabled+=("anytls")
@@ -849,19 +1019,16 @@ generate_subscription_url() {
     fi
   done
 
-  # Core API 订阅（推荐）：由核心进程动态生成，自动附带流量统计
   local sub_host="${SERVER_IPV4:-$SERVER_IP}"
   local sub_uri_host="$sub_host"
   [[ "$sub_host" == *:* ]] && sub_uri_host="[$sub_host]"
   local core_sub_url="http://${sub_uri_host}:${API_PORT}/sub?username=${USERNAME}&password=${PASSWORD}"
 
-  # 备份：首行为 Core API 订阅地址（推荐），其余为直连节点
   {
     echo "${core_sub_url}"
     printf '%s\n' "${urls[@]}"
   } > "${INSTALL_DIR}/subscription.txt"
 
-  # 突出显示订阅链接
   local BOLD='\033[1m'
   local WHITE='\033[1;37m'
 
@@ -884,7 +1051,6 @@ generate_subscription_url() {
 
   echo ""
 
-  # 验证 Core API 订阅是否可用
   if ! wait_for_core_api; then
     log_warn "Core API 暂未就绪, 订阅与二维码可能暂时不可用"
   fi
@@ -925,21 +1091,17 @@ main() {
 
   check_root
   check_deps
+  normalize_mirror
+  detect_arch
 
   log_info "安装目录: ${INSTALL_DIR}"
+  log_info "架构:     ${ARCH_TARGET}"
+  log_info "下载源:   ${MIRROR}"
 
   stop_existing_process
 
   prompt_install_options
-
-  if [[ -n "${VERSION:-}" ]]; then
-    TAG_NAME="$VERSION"
-    DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${VERSION}/quicproxy-core-linux-x64.tar.gz"
-    log_info "使用指定版本: ${VERSION}"
-  else
-    detect_latest_version
-  fi
-
+  detect_latest_version
   download_and_extract
   generate_credentials
   detect_available_port

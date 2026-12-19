@@ -2,21 +2,19 @@
 set -euo pipefail
 
 # ────────────────────────────────────────────────────────────
-# QuicProxy Client Installer — 一键安装客户端（管理模式）
+# QuicProxy Client Installer (management mode)
 #
-# 用法:
+# Usage:
 #   curl -fsSL https://raw.githubusercontent.com/RealBikiniBottom/QuicProxy/master/linux_install.sh | sudo bash -s -- --password mypass
-#   # raw.githubusercontent.com 访问不畅时可经 jsDelivr 拉取脚本:
+#   # Use jsDelivr if raw.githubusercontent.com is unreachable:
 #   curl -fsSL https://cdn.jsdelivr.net/gh/RealBikiniBottom/QuicProxy@master/linux_install.sh | sudo bash -s -- --web-ui with
 #
-# 特性:
-#   - 自动检测 CPU 架构 (x86_64 / aarch64 / armv7l)
-#   - 同时支持 systemd 和 init.d (SysV)
-#   - 以 --manage 模式运行，暴露管理 API + 反向代理
-#   - 支持用户选择安装带 Web UI 或不带 Web UI 的版本
-#   - 无论是否带 Web UI，都统一通过 systemd / init.d 管理
-#   - 支持通过 --web-dir 指定已有的 Flutter Web 产物目录
-#   - 下载源: 官网 CDN (web.quicproxy.org) 优先，失败自动回退 GitHub Releases（--mirror 可指定）
+# Features:
+#   - Auto-detects CPU architecture (x86_64 / aarch64 / armv7l)
+#   - Supports systemd and init.d (SysV)
+#   - Runs in --manage mode with management API and reverse proxy
+#   - Supports optional bundled Flutter Web UI or --web-dir
+#   - Download mirror: web.quicproxy.org first, fallback to GitHub Releases (--mirror)
 # ────────────────────────────────────────────────────────────
 
 RED='\033[0;31m'
@@ -26,7 +24,6 @@ BLUE='\033[0;34m'
 CYAN='\033[0;36m'
 NC='\033[0m'
 
-# ── 默认值 ──
 REPO="RealBikiniBottom/QuicProxy"
 GITHUB_API="https://api.github.com/repos/${REPO}/releases/latest"
 INSTALL_DIR="/opt/quicproxy"
@@ -39,19 +36,20 @@ SYSTEMD_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 INITD_FILE="/etc/init.d/${SERVICE_NAME}"
 WEB_ASSET_NAME="QuicProxy-Web-Full.zip"
 
-# 发布流程会把最新版安装包同步到官网 (static/assets → /assets/)，经 Cloudflare 加速。
-# 官网只保留最新版，因此指定 --version 时不使用该源。
-# 网站仓库是私有的，jsDelivr 无法分发安装包，只用于分发本脚本和查询最新版本号。
-CDN_ASSET_BASE="${CDN_ASSET_BASE:-https://web.quicproxy.org/assets}"
+# Release CI mirrors only the latest assets to web.quicproxy.org (/assets/).
+# The web repo is private so jsDelivr only serves this script and version metadata.
+WEB_BASE="${WEB_BASE:-https://web.quicproxy.org}"
+CDN_ASSET_BASE="${CDN_ASSET_BASE:-${WEB_BASE}/assets}"
+WEB_VERSION_URL="${CDN_ASSET_BASE}/version.txt"
+WEB_INTRO_URL="${WEB_BASE}/docs/intro"
 JSDELIVR_DATA_API="https://data.jsdelivr.com/v1/packages/gh/${REPO}/resolved?specifier=latest"
 
-# 用户可覆盖
 PASSWORD="${PASSWORD:-}"
 PORT="${PORT:-8080}"
 WEB_DIR="${WEB_DIR:-}"
 WEB_UI_MODE="${WEB_UI_MODE:-ask}"
 VERSION="${VERSION:-}"
-MIRROR="${MIRROR:-auto}"   # auto: 官网 CDN 优先，失败回退 GitHub; cdn: 只用官网 CDN; github: 只用 GitHub
+MIRROR="${MIRROR:-auto}"   # auto | cdn | github
 WORK_DIR="${WORK_DIR:-${INSTALL_DIR}}"
 HOST="${HOST:-::}"
 PERSIST_PATH="${WORK_DIR}/persist.json"
@@ -69,10 +67,6 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
-
-# ──────────────────────────────────────────────
-# 基础检查
-# ──────────────────────────────────────────────
 
 check_root() {
   if [[ "$(id -u)" -ne 0 ]]; then
@@ -115,12 +109,11 @@ build_release_download_url() {
 
 build_cdn_download_url() {
   local asset_name="$1"
-  # 官网只有最新版；用户指定了版本就跳过
+  # Official site only hosts the latest release.
   [[ -z "${VERSION:-}" ]] || return 1
   echo "${CDN_ASSET_BASE}/${asset_name}"
 }
 
-# 按 MIRROR 输出候选下载地址，每行一个，按优先级排序
 build_download_urls() {
   local asset_name="$1"
   local cdn_url=""
@@ -142,8 +135,6 @@ build_download_urls() {
   esac
 }
 
-# download_with_fallback <输出文件> <校验函数> <超时秒> <url...>
-# 依次尝试每个地址，下载成功且校验通过即返回 0
 download_with_fallback() {
   local output="$1"
   local verify_fn="$2"
@@ -288,10 +279,6 @@ check_existing_installation() {
   log_info "将执行覆盖安装并自动更新现有文件"
 }
 
-# ──────────────────────────────────────────────
-# 架构检测与二进制选择
-# ──────────────────────────────────────────────
-
 detect_arch() {
   log_step "检测 CPU 架构..."
 
@@ -321,6 +308,27 @@ detect_arch() {
   log_info "检测到架构: ${machine} → ${ARCH}"
 }
 
+detect_version_from_web() {
+  local ver
+  ver=$(curl -sfL --connect-timeout 10 --max-time 15 "$WEB_VERSION_URL" 2>/dev/null | tr -d '[:space:]' || true)
+  if [[ "$ver" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+    echo "v${ver#v}"
+    return 0
+  fi
+
+  # Fallback for releases deployed before version.txt existed.
+  ver=$(curl -sfL --connect-timeout 10 --max-time 20 "$WEB_INTRO_URL" 2>/dev/null \
+    | grep -oE '当前版本[^<]*(<!--[^>]*-->)?[[:space:]]*<code>v[0-9]+\.[0-9]+\.[0-9]+[^<]*</code>' \
+    | head -n 1 \
+    | sed -n 's/.*<code>\([^<]*\)<\/code>.*/\1/p' || true)
+  if [[ -n "$ver" ]]; then
+    echo "$ver"
+    return 0
+  fi
+
+  return 1
+}
+
 detect_latest_version() {
   log_step "检测最新版本..."
 
@@ -332,43 +340,41 @@ detect_latest_version() {
 
   TAG_NAME=""
 
-  # 1) GitHub API（未登录每小时 60 次限额，可能被限流）
-  if [[ "$MIRROR" != "cdn" ]]; then
-    local api_response
-    if api_response=$(curl -sfL --connect-timeout 10 --max-time 20 "$GITHUB_API" 2>/dev/null); then
-      TAG_NAME=$(echo "$api_response" | grep -o '"tag_name": *"[^"]*"' | head -1 | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/')
-    fi
+  if [[ "$MIRROR" != "github" ]]; then
+    TAG_NAME=$(detect_version_from_web || true)
   fi
 
-  # 2) jsDelivr 数据接口（返回去掉 v 前缀的版本号）
   if [[ -z "$TAG_NAME" ]] && [[ "$MIRROR" != "github" ]]; then
     local cdn_response cdn_version
     if cdn_response=$(curl -sfL --connect-timeout 10 --max-time 20 "$JSDELIVR_DATA_API" 2>/dev/null); then
-      cdn_version=$(echo "$cdn_response" | grep -o '"version": *"[^"]*"' | head -1 | sed 's/.*"version": *"\([^"]*\)".*/\1/')
+      cdn_version=$(echo "$cdn_response" | grep -o '"version": *"[^"]*"' | head -1 | sed 's/.*"version": *"\([^"]*\)".*/\1/' || true)
       [[ -n "$cdn_version" ]] && TAG_NAME="v${cdn_version#v}"
     fi
   fi
 
-  # 3) github.com 的 releases/latest 跳转（不走 API 限额）
-  if [[ -z "$TAG_NAME" ]]; then
+  # Prefer redirect Location over the API to avoid unauthenticated rate limits.
+  if [[ -z "$TAG_NAME" ]] && [[ "$MIRROR" != "cdn" ]]; then
     local location
     location=$(curl -sI --connect-timeout 10 --max-time 20 "https://github.com/${REPO}/releases/latest" 2>/dev/null \
-      | tr -d '\r' | awk 'tolower($1)=="location:" {print $2}' | tail -1)
+      | tr -d '\r' | awk 'tolower($1)=="location:" {print $2}' | tail -1 || true)
     [[ "$location" == */releases/tag/* ]] && TAG_NAME="${location##*/}"
   fi
 
+  if [[ -z "$TAG_NAME" ]] && [[ "$MIRROR" != "cdn" ]]; then
+    local api_response
+    if api_response=$(curl -sfL --connect-timeout 10 --max-time 20 "$GITHUB_API" 2>/dev/null); then
+      TAG_NAME=$(echo "$api_response" | grep -o '"tag_name": *"[^"]*"' | head -1 | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/' || true)
+    fi
+  fi
+
   if [[ -z "$TAG_NAME" ]]; then
-    log_error "无法获取最新版本 (GitHub / jsDelivr 均不可达)，请检查网络"
+    log_error "无法获取最新版本 (web.quicproxy.org / jsDelivr / GitHub 均不可达)，请检查网络"
     log_info "可用 --version v1.0.0 手动指定版本"
     exit 1
   fi
 
   log_info "最新版本: ${TAG_NAME}"
 }
-
-# ──────────────────────────────────────────────
-# 下载与安装
-# ──────────────────────────────────────────────
 
 download_and_install() {
   log_step "下载 QuicProxy (${ARCH_TARGET})..."
@@ -384,7 +390,6 @@ download_and_install() {
     exit 1
   fi
 
-  # 备份旧版本
   local current_bin=""
   if [[ -f "$BIN_PATH" ]]; then
     current_bin="$BIN_PATH"
@@ -466,10 +471,6 @@ setup_web_ui() {
   log_info "Web UI 已安装到: ${WEB_DIR}"
 }
 
-# ──────────────────────────────────────────────
-# 生成管理配置
-# ──────────────────────────────────────────────
-
 generate_manage_config() {
   log_step "生成管理配置..."
 
@@ -493,10 +494,6 @@ JSONEOF
   log_info "配置已保存: ${CONFIG_PATH}"
 }
 
-# ──────────────────────────────────────────────
-# 停止已有进程
-# ──────────────────────────────────────────────
-
 stop_existing() {
   log_step "停止已有进程..."
 
@@ -519,7 +516,6 @@ stop_existing() {
     stopped=true
   fi
 
-  # 强制杀残留进程
   local pids
   pids=$(pgrep -f "quicproxy" 2>/dev/null || true)
   if [[ -n "$pids" ]]; then
@@ -544,10 +540,6 @@ stop_existing() {
   fi
 }
 
-# ──────────────────────────────────────────────
-# 服务安装：systemd
-# ──────────────────────────────────────────────
-
 install_systemd() {
   log_step "安装 systemd 服务..."
 
@@ -558,7 +550,6 @@ install_systemd() {
   [[ -n "$WORK_DIR" ]] && exec_start="${exec_start} --work-dir ${WORK_DIR}"
   [[ -f "${PERSIST_PATH}" ]] && exec_start="${exec_start} --persist-file ${PERSIST_PATH}"
 
-  # Web UI 可选
   if [[ -n "$WEB_DIR" ]] && [[ -d "$WEB_DIR" ]]; then
     exec_start="${exec_start} --web-dir ${WEB_DIR}"
   fi
@@ -594,10 +585,6 @@ UNITEOF
   fi
 }
 
-# ──────────────────────────────────────────────
-# 服务安装：init.d (SysV)
-# ──────────────────────────────────────────────
-
 install_initd() {
   log_step "安装 init.d 服务..."
 
@@ -617,7 +604,7 @@ install_initd() {
 # Default-Start:     2 3 4 5
 # Default-Stop:      0 1 6
 # Short-Description: QuicProxy Client Service
-# Description:       QuicProxy 客户端管理模式
+# Description:       QuicProxy client management service
 ### END INIT INFO
 
 PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin
@@ -668,7 +655,6 @@ INITEOF
 
   chmod +x "$INITD_FILE"
 
-  # 注册到启动项 (根据发行版)
   if command -v update-rc.d &>/dev/null; then
     update-rc.d "${SERVICE_NAME}" defaults 2>/dev/null || true
     update-rc.d "${SERVICE_NAME}" enable 2>/dev/null || true
@@ -680,7 +666,6 @@ INITEOF
     rc-update add "${SERVICE_NAME}" default 2>/dev/null || true
   fi
 
-  # 启动服务
   "$INITD_FILE" start 2>/dev/null || true
 
   sleep 2
@@ -693,14 +678,9 @@ INITEOF
   fi
 }
 
-# ──────────────────────────────────────────────
-# 检测与安装服务
-# ──────────────────────────────────────────────
-
 detect_and_install_service() {
   log_step "检测 init 系统并安装服务..."
 
-  # 优先 systemd，其次 init.d
   if command -v systemctl &>/dev/null; then
     log_info "检测到 systemd"
     install_systemd
@@ -714,10 +694,6 @@ detect_and_install_service() {
     exit 1
   fi
 }
-
-# ──────────────────────────────────────────────
-# 打印完成信息
-# ──────────────────────────────────────────────
 
 print_success() {
   echo ""
@@ -780,10 +756,6 @@ refresh_runtime_paths() {
   PERSIST_PATH="${WORK_DIR}/persist.json"
 }
 
-# ──────────────────────────────────────────────
-# 主流程
-# ──────────────────────────────────────────────
-
 main() {
   TMPDIR=$(mktemp -d)
   refresh_runtime_paths
@@ -815,7 +787,6 @@ main() {
   log_info "${GREEN}安装成功!${NC} 🎉"
 }
 
-# 解析参数
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --password)

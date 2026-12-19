@@ -39,7 +39,7 @@ Just 4 steps to use our recommended best practice setup:
 Run the following command on a Linux server for a one-click installation:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RealBikiniBottom/QuicProxy/master/server_install.sh | sudo bash
+curl -fsSL https://web.quicproxy.org/server_install.sh | sudo bash
 ```
 
 The script finishes automatically and prints a [subscription link](https://github.com/RealBikiniBottom/QuicProxy/discussions/2). Copy and paste it into the client to start using it. For a detailed walkthrough, see [this guide](./doc/server_en.md).
