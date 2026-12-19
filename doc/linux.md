@@ -94,7 +94,8 @@ curl ${BASE}/api/core/status -H "Authorization: ${PASS}"
 ```text
 /opt/quicproxy/
 ├── quicproxy            # 二进制
-├── config.json          # 管理配置
+├── manage.json          # 管理配置（修改后重启服务生效）
+├── config.json          # 内核配置（由 Web UI / 管理 API 自动生成）
 ├── persist.json         # 持久化数据（跨重启保留）
 └── web/                 # Flutter Web 产物（可选）
 ```

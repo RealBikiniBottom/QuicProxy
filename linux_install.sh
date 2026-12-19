@@ -31,10 +31,9 @@ NC='\033[0m'
 REPO="RealBikiniBottom/QuicProxy"
 GITHUB_API="https://api.github.com/repos/${REPO}/releases/latest"
 INSTALL_DIR="/opt/quicproxy"
-CORE_DIR="${INSTALL_DIR}/core"
 DEFAULT_WEB_DIR="${INSTALL_DIR}/web"
-BIN_PATH="${CORE_DIR}/quicproxy"
-CONFIG_PATH="${INSTALL_DIR}/config.json"
+BIN_PATH="${INSTALL_DIR}/quicproxy"
+CONFIG_PATH="${INSTALL_DIR}/manage.json"
 SERVICE_NAME="quicproxy"
 SYSTEMD_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 INITD_FILE="/etc/init.d/${SERVICE_NAME}"
@@ -266,8 +265,8 @@ check_existing_installation() {
   local current_bin=""
   if [[ -f "$BIN_PATH" ]]; then
     current_bin="$BIN_PATH"
-  elif [[ -f "${INSTALL_DIR}/quicproxy" ]]; then
-    current_bin="${INSTALL_DIR}/quicproxy"
+  elif [[ -f "${INSTALL_DIR}/core/quicproxy" ]]; then
+    current_bin="${INSTALL_DIR}/core/quicproxy"
   fi
 
   if [[ -z "$current_bin" ]]; then
@@ -400,8 +399,8 @@ download_and_install() {
   local current_bin=""
   if [[ -f "$BIN_PATH" ]]; then
     current_bin="$BIN_PATH"
-  elif [[ -f "${INSTALL_DIR}/quicproxy" ]]; then
-    current_bin="${INSTALL_DIR}/quicproxy"
+  elif [[ -f "${INSTALL_DIR}/core/quicproxy" ]]; then
+    current_bin="${INSTALL_DIR}/core/quicproxy"
   fi
 
   if [[ -n "$current_bin" ]]; then
@@ -411,8 +410,8 @@ download_and_install() {
     cp "$current_bin" "${current_bin}.bak.$(date +%s)" 2>/dev/null || true
   fi
 
-  mkdir -p "$INSTALL_DIR" "$CORE_DIR"
-  tar xzf "$tarball" -C "$CORE_DIR" --overwrite || {
+  mkdir -p "$INSTALL_DIR"
+  tar xzf "$tarball" -C "$INSTALL_DIR" --overwrite || {
     log_error "解压失败"
     exit 1
   }
@@ -484,22 +483,39 @@ setup_web_ui() {
 generate_manage_config() {
   log_step "生成管理配置..."
 
+  mkdir -p "$INSTALL_DIR"
+
+  if [[ -z "$PASSWORD" ]] && [[ -f "$CONFIG_PATH" ]]; then
+    local existing_pass
+    existing_pass=$(grep -o '"password": *"[^"]*"' "$CONFIG_PATH" 2>/dev/null | head -1 | sed 's/.*"password": *"\([^"]*\)".*/\1/' || true)
+    if [[ -n "$existing_pass" ]]; then
+      PASSWORD="$existing_pass"
+      log_info "已复用现有 API 密码 (来源: ${CONFIG_PATH})"
+    fi
+  fi
+
   if [[ -z "$PASSWORD" ]]; then
     PASSWORD=$(openssl rand -hex 12 2>/dev/null || cat /dev/urandom 2>/dev/null | tr -dc 'a-zA-Z0-9' | head -c 24)
     log_info "已生成随机 API 密码: ${PASSWORD}"
-    log_info "请保管好此密码! 可在 ${CONFIG_PATH} 中修改"
+    log_info "请保管好此密码! 可在 ${CONFIG_PATH} 中修改后重启服务生效"
+  fi
+
+  local web_dir_line=""
+  if [[ -n "$WEB_DIR" ]] && [[ -d "$WEB_DIR" ]]; then
+    web_dir_line=",
+  \"web_dir\": \"${WEB_DIR}\""
   fi
 
   cat > "$CONFIG_PATH" << JSONEOF
 {
-  "manage": true,
   "host": "${HOST}",
   "port": ${PORT},
   "password": "${PASSWORD}",
   "work_dir": "${WORK_DIR}",
-  "persist_file": "persist.json"
+  "persist_file": "persist.json"${web_dir_line}
 }
 JSONEOF
+  chmod 600 "$CONFIG_PATH"
 
   log_info "配置已保存: ${CONFIG_PATH}"
 }
@@ -564,16 +580,7 @@ stop_existing() {
 install_systemd() {
   log_step "安装 systemd 服务..."
 
-  local exec_start="${BIN_PATH} --manage"
-  [[ -n "$PASSWORD" ]] && exec_start="${exec_start} --password \"${PASSWORD}\""
-  [[ -n "$PORT" ]] && exec_start="${exec_start} --port ${PORT}"
-  [[ -n "$HOST" ]] && exec_start="${exec_start} --host ${HOST}"
-  [[ -n "$WORK_DIR" ]] && exec_start="${exec_start} --work-dir ${WORK_DIR}"
-  [[ -f "${PERSIST_PATH}" ]] && exec_start="${exec_start} --persist-file ${PERSIST_PATH}"
-
-  if [[ -n "$WEB_DIR" ]] && [[ -d "$WEB_DIR" ]]; then
-    exec_start="${exec_start} --web-dir ${WEB_DIR}"
-  fi
+  local exec_start="${BIN_PATH} --manage -c ${CONFIG_PATH}"
 
   cat > "$SYSTEMD_FILE" << UNITEOF
 [Unit]
@@ -608,12 +615,7 @@ UNITEOF
 install_openwrt_procd() {
   log_step "安装 OpenWrt procd 服务..."
 
-  local procd_cmd="\"${BIN_PATH}\" --manage --password \"${PASSWORD}\" --port \"${PORT}\" --host \"${HOST}\" --work-dir \"${WORK_DIR}\""
-  [[ -f "${PERSIST_PATH}" ]] && procd_cmd="${procd_cmd} --persist-file \"${PERSIST_PATH}\""
-
-  if [[ -n "$WEB_DIR" ]] && [[ -d "$WEB_DIR" ]]; then
-    procd_cmd="${procd_cmd} --web-dir \"${WEB_DIR}\""
-  fi
+  local procd_cmd="\"${BIN_PATH}\" --manage -c \"${CONFIG_PATH}\""
 
   cat > "$INITD_FILE" << PROCD_EOF
 #!/bin/sh /etc/rc.common
@@ -650,12 +652,7 @@ PROCD_EOF
 install_initd() {
   log_step "安装 init.d 服务..."
 
-  local daemon_args="--manage --password ${PASSWORD} --port ${PORT} --host ${HOST} --work-dir ${WORK_DIR}"
-  [[ -f "${PERSIST_PATH}" ]] && daemon_args="${daemon_args} --persist-file ${PERSIST_PATH}"
-
-  if [[ -n "$WEB_DIR" ]] && [[ -d "$WEB_DIR" ]]; then
-    daemon_args="${daemon_args} --web-dir ${WEB_DIR}"
-  fi
+  local daemon_args="--manage -c ${CONFIG_PATH}"
 
   cat > "$INITD_FILE" << INITEOF
 #!/bin/sh
@@ -770,7 +767,7 @@ detect_and_install_service() {
   else
     log_error "未检测到支持的 init 系统 (systemd / init.d)"
     log_info "你可以手动运行:"
-    log_info "  ${BIN_PATH} --manage --password ${PASSWORD} --port ${PORT}"
+    log_info "  ${BIN_PATH} --manage -c ${CONFIG_PATH}"
     exit 1
   fi
 }
@@ -800,7 +797,7 @@ print_success() {
   echo ""
   echo -e "  ${CYAN}管理面板:${NC} http://${local_ip}:${PORT}"
   echo -e "  ${CYAN}API 密码:${NC}  ${PASSWORD}"
-  echo -e "  ${CYAN}Core 目录:${NC} ${CORE_DIR}"
+  echo -e "  ${CYAN}二进制:${NC}    ${BIN_PATH}"
   echo -e "  ${CYAN}配置文件:${NC} ${CONFIG_PATH}"
   echo -e "  ${CYAN}持久化数据:${NC} ${PERSIST_PATH}"
   echo -e "  ${CYAN}安装模式:${NC} ${WEB_UI_MODE}"
@@ -874,7 +871,7 @@ main() {
   check_existing_installation
 
   log_info "安装目录: ${INSTALL_DIR}"
-  log_info "Core 目录: ${CORE_DIR}"
+  log_info "二进制:    ${BIN_PATH}"
   log_info "架构:      ${ARCH_TARGET}"
   log_info "端口:      ${PORT}"
   log_info "下载源:    ${MIRROR}"
