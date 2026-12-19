@@ -515,6 +515,7 @@ jobs:
         run: |
           mkdir -p src/premium/web/static/assets
           cp server_install.sh src/premium/web/static/server_install.sh
+          cp linux_install.sh src/premium/web/static/linux_install.sh
 
       - uses: actions/download-artifact@v4
         with:

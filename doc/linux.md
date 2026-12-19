@@ -4,24 +4,34 @@
 
 在本地 Linux 设备上一键安装 QuicProxy，通过 Web UI 管理代理。
 
-> 支持 **systemd** 和 **init.d** (SysV)，自动检测 CPU 架构 (x64 / arm64 / arm32)。
+> 支持 **systemd**、**OpenWrt (procd)** 和 **init.d** (SysV)，自动检测 CPU 架构 (x64 / arm64 / arm32)。
 > 支持各种常见发行版：Ubuntu、Debian、OpenWrt 等
 
 ---
 
 ## 一键安装
 
+**Linux (Ubuntu / Debian / CentOS 等):**
+
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RealBikiniBottom/QuicProxy/master/linux_install.sh | sudo bash
+curl -fsSL https://web.quicproxy.org/linux_install.sh | sudo bash
 ```
 
-GitHub 访问不畅时，可改用 jsDelivr CDN 拉取脚本（脚本会优先从官网 CDN 下载安装包，失败自动回退 GitHub）：
+**OpenWrt (默认 root，无 `sudo`):**
+
+```sh
+# 若缺少依赖，先执行: opkg update && opkg install bash curl tar unzip
+curl -fsSL https://web.quicproxy.org/linux_install.sh | bash
+```
+
+官网访问不畅时，可改用 GitHub 或 jsDelivr 拉取脚本（脚本会优先从官网下载安装包，失败自动回退 GitHub）：
 
 ```bash
+curl -fsSL https://raw.githubusercontent.com/RealBikiniBottom/QuicProxy/master/linux_install.sh | sudo bash
 curl -fsSL https://cdn.jsdelivr.net/gh/RealBikiniBottom/QuicProxy@master/linux_install.sh | sudo bash
 ```
 
-可用 `--mirror auto|cdn|github` 指定下载源，默认 `auto`。
+可用 `--mirror auto|cdn|github` 指定下载源，默认 `auto`；OpenWrt 下请去掉 `sudo`。
 
 安装完成后终端会打印随机生成的 API 密码和管理面板地址。打开浏览器输入 web 地址，就可以直接使用了。
 
@@ -36,7 +46,16 @@ systemctl stop     quicproxy    # 停止
 journalctl -u quicproxy -f      # 查看日志
 ```
 
-**init.d (OpenWrt / 旧版 Linux):**
+**OpenWrt (procd):**
+
+```sh
+/etc/init.d/quicproxy status    # 查看状态
+/etc/init.d/quicproxy restart   # 重启
+/etc/init.d/quicproxy stop      # 停止
+logread -e quicproxy            # 查看日志
+```
+
+**init.d (旧版 Linux):**
 
 ```bash
 service quicproxy status        # 查看状态

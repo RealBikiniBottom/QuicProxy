@@ -4,24 +4,34 @@
 
 Install QuicProxy on a local Linux device with one command and manage proxies through the Web UI.
 
-> Supports **systemd** and **init.d** (SysV), with automatic CPU architecture detection (x64 / arm64 / arm32).
+> Supports **systemd**, **OpenWrt (procd)**, and **init.d** (SysV), with automatic CPU architecture detection (x64 / arm64 / arm32).
 > Supports common distributions such as Ubuntu, Debian, and OpenWrt.
 
 ---
 
 ## One-Click Installation
 
+**Linux (Ubuntu / Debian / CentOS, etc.):**
+
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RealBikiniBottom/QuicProxy/master/linux_install.sh | sudo bash
+curl -fsSL https://web.quicproxy.org/linux_install.sh | sudo bash
 ```
 
-If GitHub is slow or unreachable, fetch the script through the jsDelivr CDN instead (the script downloads packages from the official site CDN first and falls back to GitHub automatically):
+**OpenWrt (runs as root, no `sudo`):**
+
+```sh
+# Install missing deps first if needed: opkg update && opkg install bash curl tar unzip
+curl -fsSL https://web.quicproxy.org/linux_install.sh | bash
+```
+
+If the official site is unreachable, fetch the script from GitHub or jsDelivr instead (the script downloads packages from the official site first and falls back to GitHub automatically):
 
 ```bash
+curl -fsSL https://raw.githubusercontent.com/RealBikiniBottom/QuicProxy/master/linux_install.sh | sudo bash
 curl -fsSL https://cdn.jsdelivr.net/gh/RealBikiniBottom/QuicProxy@master/linux_install.sh | sudo bash
 ```
 
-Use `--mirror auto|cdn|github` to choose the download source (default `auto`).
+Use `--mirror auto|cdn|github` to choose the download source (default `auto`). On OpenWrt, omit `sudo`.
 
 After installation, the terminal prints a randomly generated API password and the management panel address. Open that web address in your browser and you can start using it right away.
 
@@ -36,7 +46,16 @@ systemctl stop     quicproxy    # Stop
 journalctl -u quicproxy -f      # View logs
 ```
 
-**init.d (OpenWrt / older Linux systems):**
+**OpenWrt (procd):**
+
+```sh
+/etc/init.d/quicproxy status    # Show status
+/etc/init.d/quicproxy restart   # Restart
+/etc/init.d/quicproxy stop      # Stop
+logread -e quicproxy            # View logs
+```
+
+**init.d (older Linux systems):**
 
 ```bash
 service quicproxy status        # Show status

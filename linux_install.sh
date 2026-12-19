@@ -5,13 +5,17 @@ set -euo pipefail
 # QuicProxy Client Installer (management mode)
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/RealBikiniBottom/QuicProxy/master/linux_install.sh | sudo bash -s -- --password mypass
-#   # Use jsDelivr if raw.githubusercontent.com is unreachable:
+#   # Linux (with sudo):
+#   curl -fsSL https://web.quicproxy.org/linux_install.sh | sudo bash
+#   # OpenWrt / root (no sudo; install bash curl tar unzip first if missing):
+#   curl -fsSL https://web.quicproxy.org/linux_install.sh | bash
+#   # Fallbacks if web.quicproxy.org is unreachable:
+#   curl -fsSL https://raw.githubusercontent.com/RealBikiniBottom/QuicProxy/master/linux_install.sh | sudo bash
 #   curl -fsSL https://cdn.jsdelivr.net/gh/RealBikiniBottom/QuicProxy@master/linux_install.sh | sudo bash -s -- --web-ui with
 #
 # Features:
 #   - Auto-detects CPU architecture (x86_64 / aarch64 / armv7l)
-#   - Supports systemd and init.d (SysV)
+#   - Supports systemd, OpenWrt (procd), and init.d (SysV)
 #   - Runs in --manage mode with management API and reverse proxy
 #   - Supports optional bundled Flutter Web UI or --web-dir
 #   - Download mirror: web.quicproxy.org first, fallback to GitHub Releases (--mirror)
@@ -382,7 +386,10 @@ download_and_install() {
   local asset_name="quicproxy-core-${ARCH_TARGET}.tar.gz"
   local tarball="${TMPDIR}/quicproxy.tar.gz"
   local urls=()
-  mapfile -t urls < <(build_download_urls "$asset_name")
+  local url
+  while IFS= read -r url; do
+    [[ -n "$url" ]] && urls+=("$url")
+  done < <(build_download_urls "$asset_name")
 
   if ! download_with_fallback "$tarball" verify_tarball 300 "${urls[@]}"; then
     log_error "所有下载源均失败, 请检查网络或版本号"
@@ -443,7 +450,10 @@ setup_web_ui() {
   local web_zip="${TMPDIR}/${WEB_ASSET_NAME}"
   local web_staging_dir="${TMPDIR}/web"
   local urls=()
-  mapfile -t urls < <(build_download_urls "$WEB_ASSET_NAME")
+  local url
+  while IFS= read -r url; do
+    [[ -n "$url" ]] && urls+=("$url")
+  done < <(build_download_urls "$WEB_ASSET_NAME")
 
   if ! download_with_fallback "$web_zip" verify_zip 600 "${urls[@]}"; then
     log_error "Web UI 下载失败，无法继续安装"
