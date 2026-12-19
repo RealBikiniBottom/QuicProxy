@@ -1,5 +1,6 @@
 use ipnet::IpNet;
 use simple_dns::QTYPE;
+use std::net::IpAddr;
 use std::sync::Arc;
 use tracing::error;
 
@@ -7,8 +8,8 @@ use crate::config::{NetworkType, RouterMode, RuleConfig};
 use crate::dns::{AnyDNS, get_dns_by_tag};
 use crate::proxy::TargetAddr;
 use crate::proxy::outbound::{AnyOutbound, get_outbound_by_tag};
-use anyhow::{Result, ensure};
 use crate::utils::error::Context;
+use anyhow::{Result, ensure};
 
 use super::geoip::Geoip;
 use super::geoip::get_geoip_by_tag;
@@ -23,6 +24,7 @@ pub struct Rule {
     pub domain: Option<Vec<String>>,
     pub domain_suffix: Option<Vec<String>>,
     pub inbounds_tag: Option<Vec<String>>,
+    pub source_ip_cidr: Vec<IpNet>,
     pub ip_cidr: Option<Vec<IpNet>>,
     pub port: Option<Vec<u16>>,
     pub port_range: Option<Vec<(u16, u16)>>,
@@ -36,9 +38,23 @@ pub struct Rule {
     pub outbound: Arc<dyn AnyOutbound>,
 }
 
+fn parse_cidrs(values: Option<&[String]>, field: &str) -> Result<Option<Vec<IpNet>>> {
+    values
+        .map(|values| {
+            values
+                .iter()
+                .map(|value| {
+                    value
+                        .parse::<IpNet>()
+                        .with_context(|| format!("Invalid {field} CIDR: {value}"))
+                })
+                .collect()
+        })
+        .transpose()
+}
+
 impl Rule {
     pub fn new(cfg: &RuleConfig) -> Result<Self> {
-        // 1. Network: 使用 .context() 附加整体解析上下文，内部返回 Err 时会携带
         let network = cfg
             .network
             .as_ref()
@@ -55,7 +71,6 @@ impl Rule {
             })
             .transpose()?;
 
-        // 2. Mode: 同上
         let mode = cfg
             .mode
             .as_ref()
@@ -73,23 +88,10 @@ impl Rule {
             })
             .transpose()?;
 
-        // 3. IP CIDR: 使用 .with_context() 延迟求值，避免不必要的字符串分配
-        let ip_cidr = cfg
-            .ip_cidr
-            .as_ref()
-            .map(|cidrs| {
-                cidrs
-                    .iter()
-                    .map(|s| {
-                        s.parse::<IpNet>()
-                            .with_context(|| format!("Invalid IP CIDR format: {}", s))
-                    })
-                    .collect::<Result<Vec<_>>>()
-                    .context("Failed to parse IP CIDR list")
-            })
-            .transpose()?;
+        let source_ip_cidr =
+            parse_cidrs(cfg.source_ip_cidr.as_deref(), "source_ip_cidr")?.unwrap_or_default();
+        let ip_cidr = parse_cidrs(cfg.ip_cidr.as_deref(), "ip_cidr")?;
 
-        // 4. Port Range: 结合 .with_context() 与 ensure! 宏
         let port_range = cfg
             .port_range
             .as_ref()
@@ -121,11 +123,10 @@ impl Rule {
             })
             .transpose()?;
 
-        // 5. Query Type: 空列表直接返回 None，非空则严格校验
         let query_type = cfg
             .query_type
             .as_ref()
-            .filter(|types| !types.is_empty()) // 空列表直接转为 None，不进入 map
+            .filter(|types| !types.is_empty())
             .map(|types| {
                 types
                     .iter()
@@ -139,7 +140,6 @@ impl Rule {
             })
             .transpose()?;
 
-        // 6. DNS / Reverse: 直接借用，避免多余 clone
         let reverse = cfg
             .reverse
             .as_ref()
@@ -151,7 +151,6 @@ impl Rule {
             .map(|tag| get_dns_by_tag(tag))
             .transpose()?;
 
-        // 7. 字符串/集合字段: 过滤空值并克隆
         let port = cfg.port.as_ref().filter(|v| !v.is_empty()).cloned();
         let domain = cfg.domain.as_ref().filter(|v| !v.is_empty()).cloned();
         let inbounds_tag = cfg.inbounds.as_ref().filter(|v| !v.is_empty()).cloned();
@@ -162,7 +161,6 @@ impl Rule {
             .cloned();
         let protocol = cfg.protocol.as_ref().filter(|v| !v.is_empty()).cloned();
 
-        // 8. Outbound (必填): 对 Option 直接使用 .context() 转 Result
         let outbound_tag = cfg
             .outbound
             .as_ref()
@@ -194,6 +192,7 @@ impl Rule {
             domain_suffix,
             inbounds_tag,
             geoip,
+            source_ip_cidr,
             ip_cidr,
             port,
             port_range,
@@ -203,6 +202,11 @@ impl Rule {
             dns,
             reverse,
         })
+    }
+
+    pub fn matches_source(&self, source_ip: Option<IpAddr>) -> bool {
+        self.source_ip_cidr.is_empty()
+            || source_ip.is_some_and(|ip| self.source_ip_cidr.iter().any(|net| net.contains(&ip)))
     }
 
     pub async fn matches(

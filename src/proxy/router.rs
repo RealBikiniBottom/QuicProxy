@@ -4,13 +4,14 @@ use crate::proxy::observe::{ConnectionTracker, UserAccount, get_observer};
 use crate::proxy::outbound::pool::POOL_SHOULD_RETRY;
 use crate::proxy::outbound::{AnyOutbound, AnyPacket, AnyStream, UdpHandler, get_default_outbound};
 use crate::proxy::{SessionCloser, SourceAddr, TargetAddr};
+use crate::utils::error::Context;
 use crate::utils::{copy_bidirectional, format_duration, now};
 use anyhow::bail;
-use crate::utils::error::Context;
 use bytes::Bytes;
 use bytesize::ByteSize;
 use dashmap::DashMap;
 use std::future::Future;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, RwLock as StdRwLock};
 use std::time::{Duration, Instant};
@@ -370,9 +371,22 @@ impl Router {
         user: Option<UserAccount>,
         stop_notify: Option<Arc<Notify>>,
     ) -> anyhow::Result<()> {
+        self.dispatch_stream_from(inbound_stream, target, inbound_tag, user, stop_notify, None)
+            .await
+    }
+
+    pub async fn dispatch_stream_from(
+        &self,
+        inbound_stream: AnyStream,
+        target: &TargetAddr,
+        inbound_tag: &str,
+        user: Option<UserAccount>,
+        stop_notify: Option<Arc<Notify>>,
+        source_ip: Option<IpAddr>,
+    ) -> anyhow::Result<()> {
         // Select outbound
         let (outbound, final_target, matched_idx, is_fakeip) = self
-            .select_out(target, inbound_tag, Some(NetworkType::Tcp), None)
+            .select_out_from(target, inbound_tag, Some(NetworkType::Tcp), None, source_ip)
             .await;
 
         let start_time = now();
@@ -469,6 +483,18 @@ impl Router {
         network: Option<NetworkType>,
         payload: Option<&[u8]>,
     ) -> (Arc<dyn AnyOutbound>, TargetAddr, Option<usize>, bool) {
+        self.select_out_from(original_target, inbound_tag, network, payload, None)
+            .await
+    }
+
+    pub async fn select_out_from(
+        &self,
+        original_target: &TargetAddr,
+        inbound_tag: &str,
+        network: Option<NetworkType>,
+        payload: Option<&[u8]>,
+        source_ip: Option<IpAddr>,
+    ) -> (Arc<dyn AnyOutbound>, TargetAddr, Option<usize>, bool) {
         let start_time = now();
         let mode = self.get_mode();
 
@@ -488,6 +514,10 @@ impl Router {
                 if !rule_modes.is_empty() && !rule_modes.contains(&mode) {
                     continue;
                 }
+            }
+
+            if !rule.matches_source(source_ip) {
+                continue;
             }
 
             // Sniffing logic - only triggered if rule requires it and we haven't sniffed yet
@@ -756,9 +786,18 @@ impl Router {
         user: Option<UserAccount>,
         payload: Option<&[u8]>,
     ) -> anyhow::Result<(Arc<dyn AnyPacket>, TargetAddr)> {
-        // Match rule to find outbound
+        let source_ip = match source_addr {
+            SourceAddr::Ip(addr) => Some(addr.ip()),
+            SourceAddr::Domain(..) => None,
+        };
         let (outbound, final_target, matched_idx, is_fakeip) = self
-            .select_out(target_addr, inbound_tag, Some(NetworkType::Udp), payload)
+            .select_out_from(
+                target_addr,
+                inbound_tag,
+                Some(NetworkType::Udp),
+                payload,
+                source_ip,
+            )
             .await;
         let tracker_tag: Arc<str> = Arc::from(outbound.tag());
 

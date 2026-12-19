@@ -142,7 +142,7 @@ pub struct ApiConfig {
     pub address: String,
     pub port: u16,
     pub password: String,
-    /// Web 端持久化数据文件路径（可选），用于跨浏览器/标签页共享状态
+    /// Optional web state file shared across browsers and tabs.
     #[serde(default)]
     pub persist_path: Option<String>,
 }
@@ -609,7 +609,7 @@ pub struct OutboundConfig {
     pub address: Option<String>,
     pub port: Option<u16>,
     pub connect_timeout: Option<u64>,
-    /// 多个解析地址时，发起下一次 TCP 连接尝试前等待的毫秒数；0 表示同时发起
+    /// Delay in milliseconds between TCP attempts for resolved addresses. Zero starts all at once.
     pub attempt_delay_ms: Option<u64>,
     pub bind_interface: Option<String>,
 
@@ -641,11 +641,11 @@ pub struct OutboundConfig {
     pub tls: Option<OutboundTlsConfig>,
     pub transport: Option<TransportConfig>,
 
-    /// 禁用多路复用：每个代理连接独占一条 TLS 连接（Session）
+    /// Use a separate TLS session for each proxy connection.
     #[serde(default = "default_false")]
     pub disable_mux: bool,
 
-    /// ShadowQuic：复用空闲/无回包的连接前先发一次往返探测，默认关闭
+    /// Probe idle or unresponsive ShadowQuic connections before reuse. Disabled by default.
     #[serde(default = "default_false")]
     pub liveness_probe: bool,
 }
@@ -753,6 +753,7 @@ pub struct RuleConfig {
     pub domain: Option<Vec<String>>,
     pub domain_suffix: Option<Vec<String>>,
     pub inbounds: Option<Vec<String>>,
+    pub source_ip_cidr: Option<Vec<String>>,
     pub ip_cidr: Option<Vec<String>>,
     pub port: Option<Vec<u16>>,
     pub port_range: Option<Vec<String>>,
