@@ -411,13 +411,18 @@ pub fn credential_hash(protocol: &str, username: &str, password: &str) -> anyhow
     }
 }
 
-/// An authenticated identity: the username plus its shared traffic counters.
-/// The inbound owns the credential; the Observer only tracks stats keyed by
-/// username, so the same user on different inbounds shares one counter.
 #[derive(Clone)]
 pub struct UserAccount {
     pub username: Arc<str>,
-    pub stats: Arc<Stats>,
+    pub stats: Option<Arc<Stats>>,
+}
+
+impl UserAccount {
+    pub fn new(username: impl Into<Arc<str>>) -> Self {
+        let username = username.into();
+        let stats = get_observer().and_then(|obs| obs.user_stats(&username));
+        Self { username, stats }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -905,7 +910,7 @@ impl Observer {
     pub fn user_account(&self, username: &str) -> Option<UserAccount> {
         self.user_stats.get(username).map(|stats| UserAccount {
             username: Arc::from(username),
-            stats: stats.value().clone(),
+            stats: Some(stats.value().clone()),
         })
     }
 

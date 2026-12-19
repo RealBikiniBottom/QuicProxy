@@ -149,8 +149,8 @@ fn make_transport_config(
                     "copa-auto-v4-nc" => quinn::congestion::CopaAutoV4Config::copa_auto_v4_nc(),
                     _ => unreachable!(),
                 };
-                cfg.jitter_floor_ms(-1.0) // < 0 开启 PROBE_EMPTY 在线探测；0 固定为 0 ms；> 0 固定为对应 ms（如 10.0）
-                    .tradeoff(0.8); // 0.5 功率最优；越小越看重时延，越大越看重吞吐；范围 [0.01, 0.995]
+                cfg.jitter_floor_ms(-1.0) // Negative values enable PROBE_EMPTY estimation. Nonnegative values fix the floor in ms.
+                    .tradeoff(0.8); // Above 0.5 favors throughput over latency.
                 Arc::new(cfg)
             }
             "copa-auto-v5" | "copa-auto-v5-nc" => {
@@ -159,8 +159,8 @@ fn make_transport_config(
                     "copa-auto-v5-nc" => quinn::congestion::CopaAutoV5Config::copa_auto_v5_nc(),
                     _ => unreachable!(),
                 };
-                cfg.jitter_floor_ms(-1.0) // < 0 开启 PROBE_RTT 在线探测；0 固定为 0 ms；> 0 固定为对应 ms（如 10.0）
-                    .tradeoff(0.9); // 0.5 功率最优；越小越看重时延，越大越看重吞吐；范围 [0.01, 0.995]
+                cfg.jitter_floor_ms(-1.0) // Negative values enable PROBE_RTT estimation. Nonnegative values fix the floor in ms.
+                    .tradeoff(0.9); // Above 0.5 favors throughput over latency.
                 Arc::new(cfg)
             }
             other => {
@@ -774,6 +774,7 @@ impl quinn::rustls::client::danger::ServerCertVerifier for SkipServerVerificatio
         vec![
             quinn::rustls::SignatureScheme::RSA_PSS_SHA256,
             quinn::rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
+            quinn::rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
             quinn::rustls::SignatureScheme::ED25519,
         ]
     }

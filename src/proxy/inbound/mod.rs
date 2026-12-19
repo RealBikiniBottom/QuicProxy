@@ -2,6 +2,7 @@ pub mod anytls;
 pub mod doh;
 pub mod http;
 pub mod mix;
+mod password_users;
 pub mod shadowquic;
 pub mod socks5;
 pub mod trojan;
@@ -12,7 +13,7 @@ pub use crate::premium::tun;
 #[cfg(feature = "premium")]
 use crate::premium::tun::tun::TunInbound;
 
-use crate::config::{AuthUser, Config};
+use crate::config::{AuthUser, Config, InboundConfig};
 use crate::proxy::inbound::anytls::AnytlsInbound;
 use crate::proxy::inbound::doh::DohInbound;
 use crate::proxy::inbound::http::HttpInbound;
@@ -77,6 +78,17 @@ pub(crate) fn uri_host(host: &str) -> String {
     } else {
         host.to_string()
     }
+}
+
+fn proxy_users(cfg: &InboundConfig) -> Option<Arc<[AuthUser]>> {
+    let mut users = cfg.users.clone();
+    if let (Some(username), Some(password)) = (&cfg.username, &cfg.password) {
+        users.push(AuthUser {
+            username: username.clone(),
+            password: password.clone(),
+        });
+    }
+    (!users.is_empty()).then(|| users.into())
 }
 
 /// Starts every configured inbound. A listener that later stops with an error reports it
@@ -157,7 +169,7 @@ pub fn init_inbounds(cfg: &Config) -> anyhow::Result<mpsc::UnboundedReceiver<any
     Ok(failed_rx)
 }
 
-/// 设置系统代理（如果启用），返回代理Guard
+/// Keep the guard alive until the listener stops.
 pub fn setup_system_proxy(
     set_proxy: bool,
     address: &str,

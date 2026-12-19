@@ -1,7 +1,8 @@
-use crate::config::InboundConfig;
+use crate::config::{AuthUser, InboundConfig};
 use crate::proxy::inbound::{AnyInbound, create_tcp_listener, setup_system_proxy};
+use crate::proxy::observe::UserAccount;
 use crate::proxy::outbound::{AnyPacket, PacketInfo};
-use crate::proxy::router::{Router, get_router, start_udp_loop};
+use crate::proxy::router::{Metadata, Router, get_router, start_udp_loop};
 use crate::proxy::{SourceAddr, TargetAddr};
 use crate::utils::new_io_timeout_error;
 use crate::utils::socket::socket_helpers::ensure_udp_send_buffer;
@@ -9,7 +10,6 @@ use crate::utils::socket::udp_recv;
 use crate::utils::{format_duration, new_io_other_error, now};
 use async_trait::async_trait;
 use bytes::Bytes;
-use serde::Deserialize;
 use std::io::Result;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -21,38 +21,24 @@ use tokio::time::{self, Duration};
 use tracing::{Instrument, error, info, info_span};
 use tracing::{debug, field};
 
-#[derive(Clone, Debug, Deserialize)]
-pub struct User {
-    pub username: String,
-    pub password: String,
-}
-
 pub struct Socks5Inbound {
     tag: String,
     idle_timeout: Duration,
     addr: SocketAddr,
     set_system_proxy: bool,
-    users: Option<Vec<User>>,
+    users: Option<Arc<[AuthUser]>>,
 }
 
 impl Socks5Inbound {
     pub fn new(tag: String, cfg: &InboundConfig) -> anyhow::Result<Self> {
         let addr = cfg.socket_addr()?;
 
-        let users = match (&cfg.username, &cfg.password) {
-            (Some(u), Some(p)) => Some(vec![User {
-                username: u.clone(),
-                password: p.clone(),
-            }]),
-            _ => None,
-        };
-
         Ok(Self {
             tag,
             idle_timeout: cfg.idle_timeout(),
             addr,
             set_system_proxy: cfg.set_system_proxy,
-            users,
+            users: super::proxy_users(cfg),
         })
     }
 }
@@ -98,7 +84,7 @@ impl AnyInbound for Socks5Inbound {
                 .map_err(|_| new_io_timeout_error("Handshake timeout"))
                 .and_then(|res| res);
                 match result {
-                    Ok(Some(Socks5Handler::Stream(stream, target))) => {
+                    Ok(Some(Socks5Handler::Stream(stream, target, user))) => {
                         let span = info_span!(
                             "tcp",
                             i = tag_clone,
@@ -113,14 +99,19 @@ impl AnyInbound for Socks5Inbound {
                             format_duration(start_time.elapsed())
                         );
                         if let Err(e) = router
-                            .dispatch_stream(Box::new(stream), &target, &tag_clone, None)
+                            .dispatch_stream(
+                                Box::new(stream),
+                                Metadata::tcp(&target, &tag_clone)
+                                    .with_source(&TargetAddr::Ip(peer_addr))
+                                    .with_user(user),
+                            )
                             .instrument(span)
                             .await
                         {
                             error!("Routing stream error: {:#}", e);
                         }
                     }
-                    Ok(Some(Socks5Handler::Packet(udp_socket, client_addr, tcp_socket))) => {
+                    Ok(Some(Socks5Handler::Packet(udp_socket, client_addr, tcp_socket, user))) => {
                         info!(
                             "SOCKS5 UDP ASSOCIATE from {}. Routing packets...",
                             peer_addr
@@ -133,6 +124,7 @@ impl AnyInbound for Socks5Inbound {
                             tcp_socket,
                             idle_timeout,
                             tag_clone,
+                            user,
                         )
                         .await;
                     }
@@ -148,8 +140,8 @@ impl AnyInbound for Socks5Inbound {
 }
 
 pub enum Socks5Handler<S> {
-    Stream(S, TargetAddr),
-    Packet(Arc<UdpSocket>, SocketAddr, S),
+    Stream(S, TargetAddr, Option<UserAccount>),
+    Packet(Arc<UdpSocket>, SocketAddr, S, Option<UserAccount>),
 }
 
 pub struct UdpWorkerConfig {
@@ -247,6 +239,7 @@ pub async fn start_udp_worker(
     mut tcp_socket: TcpStream,
     timeout_duration: Duration,
     inbound_tag: String,
+    user: Option<UserAccount>,
 ) {
     let inbound_packet = Arc::new(Socks5InboundPacket {
         socket: udp_socket,
@@ -280,7 +273,7 @@ pub async fn start_udp_worker(
             inbound_packet,
             router,
             inbound_tag,
-            None,
+            user,
             timeout_duration,
             reset,
         ) => {}
@@ -294,7 +287,7 @@ pub async fn handle_client(
     mut tcp_socket: TcpStream,
     peer_addr: SocketAddr,
     local_addr: Option<SocketAddr>,
-    users: Option<Vec<User>>,
+    users: Option<Arc<[AuthUser]>>,
 ) -> Result<Option<Socks5Handler<TcpStream>>> {
     // 1. Handshake
     let mut buf = [0u8; 2];
@@ -326,7 +319,7 @@ pub async fn handle_client(
 
     tcp_socket.write_all(&[0x05, method]).await?;
 
-    if method == 0x02 {
+    let user = if method == 0x02 {
         // Auth sub-negotiation
         let mut ver = [0u8; 1];
         tcp_socket.read_exact(&mut ver).await?;
@@ -344,24 +337,20 @@ pub async fn handle_client(
         let mut passwd = vec![0u8; plen[0] as usize];
         tcp_socket.read_exact(&mut passwd).await?;
 
-        let username = String::from_utf8_lossy(&uname);
-        let password = String::from_utf8_lossy(&passwd);
-
-        let valid = if let Some(users_list) = &users {
-            users_list
+        let account = users.as_ref().and_then(|users| {
+            users
                 .iter()
-                .any(|u| u.username == username && u.password == password)
-        } else {
-            false
-        };
-
-        if valid {
-            tcp_socket.write_all(&[0x01, 0x00]).await?; // Success
-        } else {
-            tcp_socket.write_all(&[0x01, 0x01]).await?; // Failure
+                .find(|u| u.username.as_bytes() == uname && u.password.as_bytes() == passwd)
+        });
+        let Some(account) = account else {
+            tcp_socket.write_all(&[0x01, 0x01]).await?;
             return Err(new_io_other_error("Authentication failed"));
-        }
-    }
+        };
+        tcp_socket.write_all(&[0x01, 0x00]).await?;
+        Some(UserAccount::new(account.username.as_str()))
+    } else {
+        None
+    };
 
     // 2. Request
     let mut head = [0u8; 3];
@@ -387,7 +376,7 @@ pub async fn handle_client(
                 .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
                 .await?;
 
-            Ok(Some(Socks5Handler::Stream(tcp_socket, target)))
+            Ok(Some(Socks5Handler::Stream(tcp_socket, target, user)))
         }
         0x03 => {
             // UDP ASSOCIATE
@@ -435,6 +424,7 @@ pub async fn handle_client(
                 Arc::new(udp_socket),
                 peer_addr,
                 tcp_socket,
+                user,
             )))
         }
         _ => {

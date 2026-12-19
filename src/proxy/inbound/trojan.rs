@@ -1,12 +1,12 @@
+use super::password_users::PasswordUsers;
 use crate::config::{AuthUser, InboundConfig};
 use crate::proxy::TlsConfig;
-use crate::proxy::observe::{UserAccount, credential_hash, get_observer};
+use crate::proxy::observe::UserAccount;
 use crate::proxy::outbound::trojan::UdpPacketReader;
 use crate::proxy::outbound::{AnyPacket, AnyStream, PacketInfo};
-use crate::proxy::router::{Router, get_router};
+use crate::proxy::router::{Metadata, Router, get_router};
 use crate::proxy::{SourceAddr, TargetAddr, inbound};
 use crate::utils::new_io_other_error;
-use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use bytes::Bytes;
 use inbound::AnyInbound;
@@ -67,7 +67,7 @@ pub struct TrojanInbound {
     tag: String,
     address: SocketAddr,
     idle_timeout: Duration,
-    users: Arc<ArcSwap<Vec<AuthUser>>>,
+    users: Arc<PasswordUsers>,
     tls: TlsConfig,
 }
 
@@ -89,15 +89,11 @@ impl TrojanInbound {
 
         Ok(Self {
             tag,
-            users: Arc::new(ArcSwap::from_pointee(users)),
+            users: Arc::new(PasswordUsers::new("trojan", users)?),
             address,
             idle_timeout: cfg.idle_timeout(),
             tls,
         })
-    }
-
-    fn users_snapshot(&self) -> Vec<AuthUser> {
-        self.users.load().as_ref().clone()
     }
 
     async fn listen_tcp(&self) -> anyhow::Result<()> {
@@ -119,7 +115,7 @@ impl TrojanInbound {
             };
             let peer_addr_str = peer_addr.to_string();
             let router = get_router()?;
-            let users = self.users_snapshot();
+            let users = self.users.clone();
             let tag = self.tag.clone();
             let udp_timeout = self.idle_timeout;
             let acceptor = tls_acceptor.clone();
@@ -175,36 +171,18 @@ impl AnyInbound for TrojanInbound {
     }
 
     async fn add_user(&self, user: &AuthUser) -> anyhow::Result<()> {
-        let mut users = self.users.load().as_ref().clone();
-        match users.iter_mut().find(|u| u.username == user.username) {
-            Some(existing) => existing.password = user.password.clone(),
-            None => users.push(user.clone()),
-        }
-        self.users.store(Arc::new(users));
-        Ok(())
+        self.users.upsert(user)
     }
 
     async fn remove_user(&self, username: &str) -> anyhow::Result<()> {
-        let users: Vec<AuthUser> = self
-            .users
-            .load()
-            .iter()
-            .filter(|u| u.username != username)
-            .cloned()
-            .collect();
-        self.users.store(Arc::new(users));
+        self.users.remove(username);
         Ok(())
     }
 
     fn build_sub_link(&self, host: &str, user: &AuthUser, name: &str) -> Vec<String> {
         use crate::proxy::inbound::{encode_uri_component, uri_host};
 
-        if !self
-            .users
-            .load()
-            .iter()
-            .any(|u| u.username == user.username)
-        {
+        if !self.users.contains(&user.username) {
             return Vec::new();
         }
 
@@ -252,7 +230,7 @@ where
 async fn handle_connection<S>(
     stream: S,
     router: Arc<Router>,
-    users: Vec<AuthUser>,
+    users: Arc<PasswordUsers>,
     tag: String,
     peer_addr: SocketAddr,
     udp_timeout: Duration,
@@ -261,7 +239,7 @@ async fn handle_connection<S>(
 {
     async move {
         let result = match run_with_timeout(
-            handle_client(stream, &tag, &users),
+            handle_client(stream, &users),
             udp_timeout,
             &format!("Trojan handshake timeout for client {}", peer_addr),
             &format!("Error handling Trojan client {}", peer_addr),
@@ -284,7 +262,12 @@ async fn handle_connection<S>(
                 );
                 async move {
                     if let Err(e) = router
-                        .dispatch_stream(Box::new(stream), &target, tag.as_ref(), user)
+                        .dispatch_stream(
+                            Box::new(stream),
+                            Metadata::tcp(&target, tag.as_ref())
+                                .with_source(&TargetAddr::Ip(peer_addr))
+                                .with_user(user),
+                        )
                         .await
                     {
                         error!("Routing stream error: {:#}", e);
@@ -311,13 +294,9 @@ async fn handle_connection<S>(
                     if let Err(e) = router
                         .dispatch_packet(
                             in_packet,
-                            &target,
-                            &client_addr,
-                            &tag,
-                            user,
+                            Metadata::udp(&client_addr, &target, &tag).with_user(user),
                             None,
                             udp_timeout,
-                            None,
                         )
                         .await
                     {
@@ -335,8 +314,7 @@ async fn handle_connection<S>(
 
 async fn handle_client<S>(
     mut stream: S,
-    tag: &str,
-    users: &[AuthUser],
+    users: &PasswordUsers,
 ) -> std::io::Result<Option<(TrojanHandler<S>, Option<UserAccount>)>>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send,
@@ -363,21 +341,10 @@ where
     }
 
     let received_hash = hash.to_ascii_lowercase();
-    let account = get_observer()
-        .as_ref()
-        .and_then(|o| o.authenticate(tag, &received_hash))
-        .map(|(username, stats)| UserAccount {
-            username: Arc::from(username.as_str()),
-            stats,
-        });
-    let local_ok = users.iter().any(|u| {
-        credential_hash("trojan", &u.username, &u.password)
-            .map(|credential| credential == received_hash)
-            .unwrap_or(false)
-    });
-    if account.is_none() && !local_ok {
-        return Err(new_io_other_error("Invalid Trojan password"));
-    }
+    let account = users
+        .authenticate(&received_hash)
+        .ok_or_else(|| new_io_other_error("Invalid Trojan password"))?
+        .account();
 
     // 2. Read Trojan Request
     // +-----+------+----------+----------+

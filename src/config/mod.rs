@@ -1,5 +1,5 @@
-use anyhow::bail;
 use crate::utils::error::Context;
+use anyhow::bail;
 use hashbrown::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_json;
@@ -747,12 +747,31 @@ impl std::str::FromStr for NetworkType {
     }
 }
 
+fn deserialize_rule_users<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Vec<String>>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Users {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(
+        Option::<Users>::deserialize(deserializer)?.map(|users| match users {
+            Users::One(name) => vec![name],
+            Users::Many(names) => names,
+        }),
+    )
+}
+
 #[derive(Debug, Deserialize)]
 pub struct RuleConfig {
     pub mode: Option<Vec<String>>,
     pub domain: Option<Vec<String>>,
     pub domain_suffix: Option<Vec<String>>,
     pub inbounds: Option<Vec<String>>,
+    #[serde(default, alias = "user", deserialize_with = "deserialize_rule_users")]
+    pub users: Option<Vec<String>>,
     pub source_ip_cidr: Option<Vec<String>>,
     pub ip_cidr: Option<Vec<String>>,
     pub port: Option<Vec<u16>>,

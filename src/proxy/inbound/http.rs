@@ -1,47 +1,35 @@
-use crate::config::InboundConfig;
+use crate::config::{AuthUser, InboundConfig};
 use crate::proxy::TargetAddr;
 use crate::proxy::inbound::{AnyInbound, create_tcp_listener, setup_system_proxy};
-use crate::proxy::router::get_router;
+use crate::proxy::observe::UserAccount;
+use crate::proxy::router::{Metadata, get_router};
 use crate::utils::{PrefixedReadStream, format_duration, new_io_other_error, now};
 use async_trait::async_trait;
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use bytes::BytesMut;
-use serde::Deserialize;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tracing::{Instrument, debug, error, info, info_span};
 
-#[derive(Clone, Debug, Deserialize)]
-pub struct User {
-    pub username: String,
-    pub password: String,
-}
-
 pub struct HttpInbound {
     tag: String,
     idle_timeout: Duration,
     set_system_proxy: bool,
     addr: SocketAddr,
-    users: Option<Vec<User>>,
+    users: Option<Arc<[AuthUser]>>,
 }
 
 pub struct StreamHandler<S> {
     pub stream: PrefixedReadStream<S>,
     pub target: TargetAddr,
+    pub user: Option<UserAccount>,
 }
 
 impl HttpInbound {
     pub fn new(tag: String, cfg: &InboundConfig) -> anyhow::Result<Self> {
-        let users = match (&cfg.username, &cfg.password) {
-            (Some(u), Some(p)) => Some(vec![User {
-                username: u.clone(),
-                password: p.clone(),
-            }]),
-            _ => None,
-        };
         let addr = cfg.socket_addr()?;
 
         Ok(Self {
@@ -49,7 +37,7 @@ impl HttpInbound {
             idle_timeout: cfg.idle_timeout(),
             set_system_proxy: cfg.set_system_proxy,
             addr,
-            users,
+            users: super::proxy_users(cfg),
         })
     }
 }
@@ -74,7 +62,7 @@ impl AnyInbound for HttpInbound {
             self.addr.port(),
         )?;
 
-        let users = self.users.as_ref().map(|u| Arc::new(u.clone()));
+        let users = self.users.clone();
         let tag = self.tag.clone();
 
         loop {
@@ -100,9 +88,9 @@ impl AnyInbound for HttpInbound {
                             if let Err(e) = router
                                 .dispatch_stream(
                                     Box::new(handler.stream),
-                                    &handler.target,
-                                    &tag_clone,
-                                    None,
+                                    Metadata::tcp(&handler.target, &tag_clone)
+                                        .with_source(&TargetAddr::Ip(peer_addr))
+                                        .with_user(handler.user),
                                 )
                                 .await
                             {
@@ -125,7 +113,7 @@ impl AnyInbound for HttpInbound {
 
 pub async fn handle_client<S>(
     mut socket: S,
-    users: Option<Arc<Vec<User>>>,
+    users: Option<Arc<[AuthUser]>>,
 ) -> std::io::Result<Option<StreamHandler<S>>>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -170,32 +158,29 @@ where
             let offset = headers_offset
                 .ok_or_else(|| new_io_other_error("headers_offset missing in parsed request"))?;
 
-            // Authentication logic
-            if let Some(users) = &users {
-                let mut authorized = false;
-                if let Some(auth_val) = auth_header {
-                    if let Some(encoded) = auth_val.strip_prefix("Basic ").map(|s| s.trim()) {
-                        if let Ok(decoded) = BASE64_STANDARD.decode(encoded) {
-                            if let Ok(creds) = String::from_utf8(decoded) {
-                                if let Some((u, p)) = creds.split_once(':') {
-                                    if users
-                                        .iter()
-                                        .any(|user| user.username == u && user.password == p)
-                                    {
-                                        authorized = true;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if !authorized {
+            let user = if let Some(users) = &users {
+                let credentials = auth_header
+                    .as_deref()
+                    .and_then(|value| value.strip_prefix("Basic "))
+                    .and_then(|encoded| BASE64_STANDARD.decode(encoded.trim()).ok())
+                    .and_then(|bytes| String::from_utf8(bytes).ok());
+                let account = credentials
+                    .as_deref()
+                    .and_then(|pair| pair.split_once(':'))
+                    .and_then(|(name, password)| {
+                        users
+                            .iter()
+                            .find(|u| u.username == name && u.password == password)
+                    });
+                let Some(account) = account else {
                     let response = "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"Proxy\"\r\nContent-Length: 0\r\n\r\n";
                     socket.write_all(response.as_bytes()).await?;
                     return Err(new_io_other_error("Authentication failed"));
-                }
-            }
+                };
+                Some(UserAccount::new(account.username.as_str()))
+            } else {
+                None
+            };
 
             if method == "CONNECT" {
                 // Handle CONNECT
@@ -218,6 +203,7 @@ where
                 return Ok(Some(StreamHandler {
                     stream: PrefixedReadStream::new(socket, payload),
                     target,
+                    user,
                 }));
             } else {
                 // Handle other methods (GET, etc.)
@@ -234,6 +220,7 @@ where
                 return Ok(Some(StreamHandler {
                     stream: PrefixedReadStream::new(socket, buf),
                     target,
+                    user,
                 }));
             }
         }

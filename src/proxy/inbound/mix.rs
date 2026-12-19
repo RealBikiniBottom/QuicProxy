@@ -1,11 +1,12 @@
-use crate::config::InboundConfig;
+use crate::config::{AuthUser, InboundConfig};
+use crate::proxy::TargetAddr;
 use crate::proxy::inbound::AnyInbound;
 use crate::proxy::inbound::http::{self, StreamHandler};
 use crate::proxy::inbound::socks5::{self, Socks5Handler};
-use crate::proxy::router::get_router;
+use crate::proxy::router::{Metadata, get_router};
+use crate::utils::error::Context;
 use crate::utils::{format_duration, now};
 use anyhow::bail;
-use crate::utils::error::Context;
 use async_trait::async_trait;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -20,19 +21,11 @@ pub struct MixInbound {
     idle_timeout: Duration,
     addr: SocketAddr,
     set_system_proxy: bool,
-    users: Option<Vec<socks5::User>>,
+    users: Option<Arc<[AuthUser]>>,
 }
 
 impl MixInbound {
     pub fn new(tag: String, cfg: &InboundConfig) -> anyhow::Result<Self> {
-        let users = match (&cfg.username, &cfg.password) {
-            (Some(u), Some(p)) => Some(vec![socks5::User {
-                username: u.clone(),
-                password: p.clone(),
-            }]),
-            _ => None,
-        };
-
         let addr = cfg.socket_addr()?;
 
         Ok(Self {
@@ -40,7 +33,7 @@ impl MixInbound {
             idle_timeout: cfg.idle_timeout(),
             addr,
             set_system_proxy: cfg.set_system_proxy,
-            users,
+            users: super::proxy_users(cfg),
         })
     }
 }
@@ -65,17 +58,6 @@ impl AnyInbound for MixInbound {
             self.addr.port(),
         )?;
 
-        let http_users = self.users.as_ref().map(|users| {
-            Arc::new(
-                users
-                    .iter()
-                    .map(|u| http::User {
-                        username: u.username.clone(),
-                        password: u.password.clone(),
-                    })
-                    .collect(),
-            )
-        });
         let tag = self.tag.clone();
 
         loop {
@@ -84,8 +66,7 @@ impl AnyInbound for MixInbound {
             let tag_clone = tag.clone();
             let start_time = now();
             let router = get_router()?;
-            let socks5_users = self.users.clone();
-            let http_users = http_users.clone();
+            let users = self.users.clone();
             info!("Accepted proxy request from: {}", peer_addr.to_string());
 
             let timeout_duration = self.idle_timeout();
@@ -102,14 +83,14 @@ impl AnyInbound for MixInbound {
                     if buf[0] == 0x05 {
                         let result = time::timeout(
                             timeout_duration,
-                            socks5::handle_client(socket, peer_addr, local_addr, socks5_users),
+                            socks5::handle_client(socket, peer_addr, local_addr, users),
                         )
                         .await
                         .context("Mix (SOCKS5) handshake timeout")?
                         .context("Mix (SOCKS5) error")?;
 
                         match result {
-                            Some(Socks5Handler::Stream(stream, target)) => {
+                            Some(Socks5Handler::Stream(stream, target, user)) => {
                                 let span = info_span!(
                                     "tcp",
                                     i = tag_clone,
@@ -125,12 +106,22 @@ impl AnyInbound for MixInbound {
                                 );
 
                                 router
-                                    .dispatch_stream(Box::new(stream), &target, &tag_clone, None)
+                                    .dispatch_stream(
+                                        Box::new(stream),
+                                        Metadata::tcp(&target, &tag_clone)
+                                            .with_source(&TargetAddr::Ip(peer_addr))
+                                            .with_user(user),
+                                    )
                                     .instrument(span)
                                     .await
                                     .context("Routing stream error")?;
                             }
-                            Some(Socks5Handler::Packet(udp_socket, client_addr, tcp_socket)) => {
+                            Some(Socks5Handler::Packet(
+                                udp_socket,
+                                client_addr,
+                                tcp_socket,
+                                user,
+                            )) => {
                                 info!(
                                     "Mix (SOCKS5) UDP ASSOCIATE from {}. Routing packets...",
                                     peer_addr
@@ -143,21 +134,25 @@ impl AnyInbound for MixInbound {
                                     tcp_socket,
                                     timeout_duration,
                                     tag_clone.clone(),
+                                    user,
                                 )
                                 .await;
                             }
                             None => {}
                         }
                     } else {
-                        let result = time::timeout(
-                            timeout_duration,
-                            http::handle_client(socket, http_users),
-                        )
-                        .await
-                        .context("Mix (HTTP) handshake timeout")?
-                        .context("Mix (HTTP) error")?;
+                        let result =
+                            time::timeout(timeout_duration, http::handle_client(socket, users))
+                                .await
+                                .context("Mix (HTTP) handshake timeout")?
+                                .context("Mix (HTTP) error")?;
 
-                        if let Some(StreamHandler { stream, target }) = result {
+                        if let Some(StreamHandler {
+                            stream,
+                            target,
+                            user,
+                        }) = result
+                        {
                             info!(
                                 "Mix (HTTP) parsed dst: {} cost: {}",
                                 target,
@@ -165,7 +160,12 @@ impl AnyInbound for MixInbound {
                             );
 
                             router
-                                .dispatch_stream(Box::new(stream), &target, &tag_clone, None)
+                                .dispatch_stream(
+                                    Box::new(stream),
+                                    Metadata::tcp(&target, &tag_clone)
+                                        .with_source(&TargetAddr::Ip(peer_addr))
+                                        .with_user(user),
+                                )
                                 .await
                                 .context("Routing error")?;
                         }

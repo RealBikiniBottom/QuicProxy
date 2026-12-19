@@ -40,12 +40,6 @@ run_web_manager: build
 # Enable the mimalloc feature for build / build-ios / build-macos / build-xcframework / build-android when USE_MIMALLOC=1
 USE_MIMALLOC ?= 0
 MIMALLOC_FEATURE := $(if $(filter 1,$(USE_MIMALLOC)),mimalloc,)
-# mimalloc 把空闲内存还给系统前等待的毫秒数（mimalloc v3 默认 1000；0 立即归还，-1 不归还）。
-# 编译期写进二进制，仅 USE_MIMALLOC=1 时生效；运行时设置了同名环境变量则以环境变量为准。
-MIMALLOC_PURGE_DELAY ?=
-ifneq ($(strip $(MIMALLOC_PURGE_DELAY)),)
-export MIMALLOC_PURGE_DELAY
-endif
 
 CARGO_FLAGS = --release $(if $(MIMALLOC_FEATURE),--features $(MIMALLOC_FEATURE),)
 

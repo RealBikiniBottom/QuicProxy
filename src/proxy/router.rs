@@ -1,5 +1,4 @@
 use crate::config::{Config, NetworkType, RouterMode};
-use crate::dns::AnyDNS;
 use crate::proxy::observe::{ConnectionTracker, UserAccount, get_observer};
 use crate::proxy::outbound::pool::POOL_SHOULD_RETRY;
 use crate::proxy::outbound::{AnyOutbound, AnyPacket, AnyStream, UdpHandler, get_default_outbound};
@@ -11,7 +10,6 @@ use bytes::Bytes;
 use bytesize::ByteSize;
 use dashmap::DashMap;
 use std::future::Future;
-use std::net::IpAddr;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, RwLock as StdRwLock};
 use std::time::{Duration, Instant};
@@ -20,6 +18,8 @@ use tokio::sync::{Notify, mpsc};
 use tokio::time::sleep;
 use tracing::{Instrument, Span, debug, error, field, info, info_span, trace};
 
+mod metadata;
+pub use metadata::{Metadata, RouteDecision, SniffResult};
 pub use observe::{ObservedPacket, ObservedStream};
 pub use rule::{Rule, RuleAction};
 
@@ -85,34 +85,26 @@ pub struct Router {
     rules: Vec<Rule>,
 }
 
-fn sniff_dns_target(
-    payload: Option<&[u8]>,
-    original_target: &TargetAddr,
-) -> (
-    Option<String>,
-    Option<simple_dns::QTYPE>,
-    Option<TargetAddr>,
-) {
+fn sniff_dns_target(payload: Option<&[u8]>, original_target: &TargetAddr) -> SniffResult {
     let Some(data) = payload else {
-        return (None, None, None);
+        return SniffResult::default();
     };
-
-    match simple_dns::Packet::parse(data) {
-        Ok(packet) if !packet.questions.is_empty() => {
-            let q = &packet.questions[0];
-            let qname = q.qname.to_string();
-            info!("Sniffed DNS domain: {} type: {:?}", qname, q.qtype);
-            (
-                Some("dns".to_string()),
-                Some(q.qtype),
-                Some(TargetAddr::Domain(qname, original_target.port())),
-            )
-        }
-        Ok(_) => (None, None, None),
+    let packet = match simple_dns::Packet::parse(data) {
+        Ok(packet) => packet,
         Err(e) => {
             debug!("Failed to parse DNS packet during sniffing: {}", e);
-            (None, None, None)
+            return SniffResult::default();
         }
+    };
+    let Some(q) = packet.questions.first() else {
+        return SniffResult::default();
+    };
+    let qname = q.qname.to_string();
+    info!("Sniffed DNS domain: {} type: {:?}", qname, q.qtype);
+    SniffResult {
+        protocol: Some("dns"),
+        query_type: Some(q.qtype),
+        target_override: Some(TargetAddr::Domain(qname, original_target.port())),
     }
 }
 
@@ -200,6 +192,26 @@ async fn send_to_existing_udp_session(
     }
 }
 
+impl RouteDecision {
+    fn connection_tracker(&self, metadata: &Metadata<'_>) -> ConnectionTracker {
+        // A selector may switch to a fallback while connecting, so read the active tags after success.
+        let tags = match self.outbound.as_selector() {
+            Some(selector) => selector.get_active_outbound_tags(),
+            None => vec![self.outbound.tag().to_string()],
+        };
+        ConnectionTracker::new(
+            Arc::from(metadata.inbound_tag),
+            tags,
+            self.matched_rule_index,
+            self.final_target.clone(),
+            metadata.target.clone(),
+            self.is_fakeip,
+            metadata.network == NetworkType::Udp,
+        )
+        .with_user(metadata.user.as_ref().map(|u| u.username.clone()))
+    }
+}
+
 impl Router {
     pub fn new(cfg: &Config) -> anyhow::Result<Self> {
         let mode = cfg.router.default_mode.clone();
@@ -227,32 +239,23 @@ impl Router {
         &self,
         inbound_stream: AnyStream,
         outbound_stream: AnyStream,
-        inbound_tag: &str,
-        outbound: &Arc<dyn AnyOutbound>,
-        matched_idx: Option<usize>,
-        final_target: &TargetAddr,
-        target: &TargetAddr,
-        is_fakeip: bool,
-        user: Option<UserAccount>,
+        metadata: &Metadata<'_>,
+        decision: &RouteDecision,
     ) -> (AnyStream, AnyStream, Option<Arc<SessionCloser>>) {
         let Some(obs) = get_observer() else {
             return (inbound_stream, outbound_stream, None);
         };
 
-        let inbound_tag_str: Arc<str> = Arc::from(inbound_tag);
-
-        let outbound_tags = match outbound.as_selector() {
-            Some(selector) => selector.get_active_outbound_tags(),
-            None => vec![outbound.tag().to_string()],
-        };
-        let outbound_tag: Arc<str> = Arc::from(outbound.tag());
-        let outbound_stats_tag: Arc<str> = outbound_tags
+        let tracker = decision.connection_tracker(metadata);
+        let outbound_tag: Arc<str> = Arc::from(decision.outbound.tag());
+        let outbound_stats_tag: Arc<str> = tracker
+            .outbound_tag
             .last()
             .map(|tag| Arc::from(tag.as_str()))
             .unwrap_or_else(|| outbound_tag.clone());
 
         let inbound_stats = obs
-            .get_inbound_stats(&inbound_tag_str)
+            .get_inbound_stats(&tracker.inbound_tag)
             .map(|n| n.stats.clone())
             .unwrap_or_default();
         let outbound_stats = obs
@@ -267,18 +270,7 @@ impl Router {
             None
         };
 
-        let tracker = ConnectionTracker::new(
-            inbound_tag_str,
-            outbound_tags,
-            matched_idx,
-            final_target.clone(),
-            target.clone(),
-            is_fakeip,
-            false,
-        )
-        .with_user(user.as_ref().map(|u| u.username.clone()));
-
-        let user_stats = user.as_ref().map(|u| u.stats.clone());
+        let user_stats = metadata.user.as_ref().and_then(|u| u.stats.clone());
 
         let closer = Arc::new(SessionCloser::new());
         let tracker_arc = obs.add_connection(tracker, Some(closer.clone()));
@@ -355,44 +347,21 @@ impl Router {
     pub async fn dispatch_stream(
         &self,
         inbound_stream: AnyStream,
-        target: &TargetAddr,
-        inbound_tag: &str,
-        user: Option<UserAccount>,
+        metadata: Metadata<'_>,
     ) -> anyhow::Result<()> {
-        self.dispatch_stream_with_stop(inbound_stream, target, inbound_tag, user, None)
-            .await
-    }
-
-    pub async fn dispatch_stream_with_stop(
-        &self,
-        inbound_stream: AnyStream,
-        target: &TargetAddr,
-        inbound_tag: &str,
-        user: Option<UserAccount>,
-        stop_notify: Option<Arc<Notify>>,
-    ) -> anyhow::Result<()> {
-        self.dispatch_stream_from(inbound_stream, target, inbound_tag, user, stop_notify, None)
-            .await
-    }
-
-    pub async fn dispatch_stream_from(
-        &self,
-        inbound_stream: AnyStream,
-        target: &TargetAddr,
-        inbound_tag: &str,
-        user: Option<UserAccount>,
-        stop_notify: Option<Arc<Notify>>,
-        source_ip: Option<IpAddr>,
-    ) -> anyhow::Result<()> {
-        // Select outbound
-        let (outbound, final_target, matched_idx, is_fakeip) = self
-            .select_out_from(target, inbound_tag, Some(NetworkType::Tcp), None, source_ip)
-            .await;
-
+        anyhow::ensure!(
+            metadata.network == NetworkType::Tcp,
+            "Expected TCP metadata"
+        );
+        let decision = self.select_out(&metadata, None).await;
         let start_time = now();
 
         // Connect outbound
-        let outbound_stream = match outbound.connect_stream(&final_target).await {
+        let outbound_stream = match decision
+            .outbound
+            .connect_stream(&decision.final_target)
+            .await
+        {
             Ok(s) => s,
             Err(e) => {
                 bail!(
@@ -404,18 +373,13 @@ impl Router {
         };
 
         // Setup observer wrapper and connection close signals
-        let (mut inbound_stream, mut outbound_stream, session_closer) = self
-            .wrap_streams_with_observer(
-                inbound_stream,
-                outbound_stream,
-                inbound_tag,
-                &outbound,
-                matched_idx,
-                &final_target,
-                target,
-                is_fakeip,
-                user,
-            );
+        let (mut inbound_stream, mut outbound_stream, session_closer) =
+            self.wrap_streams_with_observer(inbound_stream, outbound_stream, &metadata, &decision);
+        let RouteDecision {
+            outbound,
+            final_target,
+            ..
+        } = decision;
 
         info!(
             "build stream cost {}",
@@ -453,7 +417,8 @@ impl Router {
             }
         };
 
-        let res = Self::wait_copy_with_signals(copy_fut, session_closer, stop_notify).await;
+        let res =
+            Self::wait_copy_with_signals(copy_fut, session_closer, metadata.stop_notify).await;
 
         match res {
             Ok((n1, n2)) => {
@@ -478,106 +443,64 @@ impl Router {
 
     pub async fn select_out(
         &self,
-        original_target: &TargetAddr,
-        inbound_tag: &str,
-        network: Option<NetworkType>,
+        metadata: &Metadata<'_>,
         payload: Option<&[u8]>,
-    ) -> (Arc<dyn AnyOutbound>, TargetAddr, Option<usize>, bool) {
-        self.select_out_from(original_target, inbound_tag, network, payload, None)
-            .await
-    }
-
-    pub async fn select_out_from(
-        &self,
-        original_target: &TargetAddr,
-        inbound_tag: &str,
-        network: Option<NetworkType>,
-        payload: Option<&[u8]>,
-        source_ip: Option<IpAddr>,
-    ) -> (Arc<dyn AnyOutbound>, TargetAddr, Option<usize>, bool) {
+    ) -> RouteDecision {
         let start_time = now();
         let mode = self.get_mode();
-
-        let mut match_result: Option<(
-            usize,
-            Arc<dyn AnyOutbound>,
-            Option<TargetAddr>,
-            Option<Arc<dyn AnyDNS>>,
-        )> = None;
-        let mut target_override: Option<TargetAddr> = None;
-        let mut sniffed_protocol: Option<String> = None;
-        let mut sniffed_query_type: Option<simple_dns::QTYPE> = None;
+        let original_target = metadata.target;
+        let mut match_result = None;
+        let mut sniffed = SniffResult::default();
         let mut has_sniffed = false;
 
         for (i, rule) in self.rules.iter().enumerate() {
-            if let Some(ref rule_modes) = rule.mode {
-                if !rule_modes.is_empty() && !rule_modes.contains(&mode) {
-                    continue;
-                }
-            }
-
-            if !rule.matches_source(source_ip) {
+            if !rule.matches_metadata(metadata, mode) {
                 continue;
             }
 
             // Sniffing logic - only triggered if rule requires it and we haven't sniffed yet
             if !has_sniffed && rule.protocol.is_some() {
-                let (proto, qtype, override_target) = sniff_dns_target(payload, original_target);
-                sniffed_protocol = proto;
-                sniffed_query_type = qtype;
-                target_override = override_target;
+                sniffed = sniff_dns_target(payload, original_target);
                 has_sniffed = true;
             }
 
-            let effective_target = target_override.as_ref().unwrap_or(original_target);
-            let effective_proto = sniffed_protocol.as_deref();
-
-            let (matched, resolved_target) = rule
-                .matches(
-                    effective_target,
-                    inbound_tag,
-                    network.clone(),
-                    effective_proto,
-                    sniffed_query_type,
-                )
-                .await;
-
+            let target = sniffed.target_override.as_ref().unwrap_or(original_target);
+            let (matched, resolved_target) = rule.matches_target(target, &sniffed).await;
             if matched {
-                match_result = Some((i, rule.outbound.clone(), resolved_target, rule.dns.clone()));
+                match_result = Some((i, rule, resolved_target));
                 break;
             }
         }
 
-        let (final_outbound, final_target, matched_idx, rule_dns) = match match_result {
-            Some((index, outbound, resolved_target, rule_dns)) => {
+        let (final_outbound, matched_idx, resolved_target, rule_dns) = match match_result {
+            Some((index, rule, resolved)) => {
                 info!(
                     "matched rule #{} to {} for {}. cost {}",
                     index,
-                    original_target.to_string(),
-                    outbound.tag(),
+                    original_target,
+                    rule.outbound.tag(),
                     format_duration(start_time.elapsed())
                 );
-
-                let new_target = resolved_target
-                    .or(target_override)
-                    .unwrap_or(original_target.clone());
-                (outbound, new_target, Some(index), rule_dns)
+                (
+                    rule.outbound.clone(),
+                    Some(index),
+                    resolved,
+                    rule.dns.as_ref(),
+                )
             }
             None => {
                 info!(
                     "no rule matched, using default outbound [{}] for [{}]. cost {}",
                     self.default_outbound.tag(),
-                    original_target.to_string(),
+                    original_target,
                     format_duration(start_time.elapsed())
                 );
-                (
-                    self.default_outbound.clone(),
-                    target_override.unwrap_or(original_target.clone()),
-                    None,
-                    None,
-                )
+                (self.default_outbound.clone(), None, None, None)
             }
         };
+        let final_target = resolved_target
+            .or(sniffed.target_override)
+            .unwrap_or_else(|| original_target.clone());
 
         // Select outbound
         if let Some(obs) = get_observer() {
@@ -585,7 +508,7 @@ impl Router {
         }
 
         let is_fakeip = if let TargetAddr::Ip(addr) = original_target {
-            if let Some(ref dns) = rule_dns {
+            if let Some(dns) = rule_dns {
                 dns.is_fakeip(&addr.ip()).await
             } else {
                 false
@@ -602,29 +525,35 @@ impl Router {
         };
         Span::current().record("r", &i);
         Span::current().record("o", &tag);
-        (final_outbound, final_target, matched_idx, is_fakeip)
+        RouteDecision {
+            outbound: final_outbound,
+            final_target,
+            matched_rule_index: matched_idx,
+            is_fakeip,
+        }
     }
 
     pub async fn dispatch_packet(
         &self,
         in_packet: Arc<dyn AnyPacket>,
-        original_target: &TargetAddr,
-        source_addr: &SourceAddr,
-        inbound_tag: &str,
-        user: Option<UserAccount>,
+        metadata: Metadata<'_>,
         payload: Option<Bytes>,
         timeout_duration: Duration,
-        reset: Option<Arc<Notify>>,
     ) -> anyhow::Result<()> {
-        let (out_packet, final_target) = self
-            ._dispatch_packet(
-                source_addr,
-                original_target,
-                inbound_tag,
-                user,
-                payload.as_deref(),
-            )
-            .await?;
+        anyhow::ensure!(
+            metadata.network == NetworkType::Udp,
+            "Expected UDP metadata"
+        );
+        let source_addr = metadata.source.context("Missing UDP source address")?;
+        let original_target = metadata.target;
+        let decision = self.select_out(&metadata, payload.as_deref()).await;
+        info!(
+            "New UDP session: {} -> {}",
+            source_addr, decision.final_target
+        );
+        let out_packet = self.connect_packet(&metadata, &decision).await?;
+        let final_target = decision.final_target;
+        let reset = metadata.stop_notify;
         let out_packet_closer = out_packet.closer();
         let in_packet_closer = in_packet.closer();
 
@@ -778,93 +707,50 @@ impl Router {
         Ok(())
     }
 
-    pub async fn _dispatch_packet(
+    async fn connect_packet(
         &self,
-        source_addr: &SourceAddr,
-        target_addr: &TargetAddr,
-        inbound_tag: &str,
-        user: Option<UserAccount>,
-        payload: Option<&[u8]>,
-    ) -> anyhow::Result<(Arc<dyn AnyPacket>, TargetAddr)> {
-        let source_ip = match source_addr {
-            SourceAddr::Ip(addr) => Some(addr.ip()),
-            SourceAddr::Domain(..) => None,
+        metadata: &Metadata<'_>,
+        decision: &RouteDecision,
+    ) -> anyhow::Result<Arc<dyn AnyPacket>> {
+        let outbound = &decision.outbound;
+        let final_target = &decision.final_target;
+        let out_packet = outbound
+            .connect_packet(final_target)
+            .await
+            .with_context(|| format!("Failed to connect UDP outbound {}", outbound.tag()))?;
+        info!(
+            "Connected UDP outbound [{}] for {}",
+            outbound.tag(),
+            final_target
+        );
+        let Some(obs) = get_observer() else {
+            return Ok(out_packet);
         };
-        let (outbound, final_target, matched_idx, is_fakeip) = self
-            .select_out_from(
-                target_addr,
-                inbound_tag,
-                Some(NetworkType::Udp),
-                payload,
-                source_ip,
-            )
-            .await;
+
+        let tracker = decision.connection_tracker(metadata);
         let tracker_tag: Arc<str> = Arc::from(outbound.tag());
-
-        info!("New UDP session: {} -> {}", source_addr, final_target);
-
-        // Connect
-        match outbound.connect_packet(&final_target).await {
-            Ok(out_packet) => {
-                info!(
-                    "Connected UDP outbound [{}] for {}",
-                    tracker_tag, final_target
-                );
-                // urltest may switch to a fallback while connecting, so capture
-                // the effective leaf only after the connection succeeds.
-                let outbound_tags = match outbound.as_selector() {
-                    Some(selector) => selector.get_active_outbound_tags(),
-                    None => vec![outbound.tag().to_string()],
-                };
-                let stats_tag: Arc<str> = outbound_tags
-                    .last()
-                    .map(|tag| Arc::from(tag.as_str()))
-                    .unwrap_or_else(|| tracker_tag.clone());
-                // s is already Arc<TrackedPacket>
-                if let Some(obs) = get_observer() {
-                    let inbound_tag_str: Arc<str> = Arc::from(inbound_tag);
-                    obs.on_inbound_open_udp(&inbound_tag_str);
-                    obs.on_outbound_open_udp(&stats_tag);
-
-                    let tracker = ConnectionTracker::new(
-                        inbound_tag_str,
-                        outbound_tags,
-                        matched_idx,
-                        final_target.clone(),
-                        target_addr.clone(),
-                        is_fakeip,
-                        true,
-                    )
-                    .with_user(user.as_ref().map(|u| u.username.clone()));
-
-                    let user_stats = user.as_ref().map(|u| u.stats.clone());
-
-                    let tracker_arc = obs.add_connection(tracker, out_packet.closer());
-
-                    let extra_outbound_tag = if tracker_tag != stats_tag {
-                        obs.on_outbound_open_udp(&tracker_tag);
-                        Some(tracker_tag.clone())
-                    } else {
-                        None
-                    };
-
-                    let wrapped = ObservedPacket::new(
-                        out_packet,
-                        obs.clone(),
-                        tracker_arc,
-                        stats_tag,
-                        extra_outbound_tag,
-                        user_stats,
-                    );
-                    Ok((Arc::new(wrapped), final_target))
-                } else {
-                    Ok((out_packet, final_target))
-                }
-            }
-            Err(e) => {
-                bail!("Failed to connect UDP outbound {}: {:?}", tracker_tag, e)
-            }
-        }
+        let stats_tag: Arc<str> = tracker
+            .outbound_tag
+            .last()
+            .map(|tag| Arc::from(tag.as_str()))
+            .unwrap_or_else(|| tracker_tag.clone());
+        obs.on_inbound_open_udp(&tracker.inbound_tag);
+        obs.on_outbound_open_udp(&stats_tag);
+        let tracker_arc = obs.add_connection(tracker, out_packet.closer());
+        let extra_outbound_tag = if tracker_tag != stats_tag {
+            obs.on_outbound_open_udp(&tracker_tag);
+            Some(tracker_tag)
+        } else {
+            None
+        };
+        Ok(Arc::new(ObservedPacket::new(
+            out_packet,
+            obs.clone(),
+            tracker_arc,
+            stats_tag,
+            extra_outbound_tag,
+            metadata.user.as_ref().and_then(|u| u.stats.clone()),
+        )))
     }
 }
 
@@ -919,17 +805,12 @@ pub async fn start_udp_loop(
 
                 tokio::spawn(
                     async move {
+                        let metadata =
+                            Metadata::udp(&session_key.0, &session_key.1, &inbound_tag_clone)
+                                .with_user(user_clone)
+                                .with_stop_notify(reset);
                         if let Err(err) = router_clone
-                            .dispatch_packet(
-                                handler,
-                                &session_key.1,
-                                &session_key.0,
-                                &inbound_tag_clone,
-                                user_clone,
-                                Some(payload),
-                                timeout_duration,
-                                Some(reset),
-                            )
+                            .dispatch_packet(handler, metadata, Some(payload), timeout_duration)
                             .await
                         {
                             error!("Session {} handler error: {:?}", session_key.0, err);

@@ -12,10 +12,10 @@ use tokio::sync::Mutex;
 
 use crate::config::{AuthUser, InboundConfig};
 use crate::proxy::inbound::AnyInbound;
-use crate::proxy::observe::{UserAccount, get_observer};
+use crate::proxy::observe::UserAccount;
 use crate::proxy::outbound::UdpMode;
 use crate::proxy::router::Router;
-use crate::proxy::router::get_router;
+use crate::proxy::router::{Metadata, get_router};
 use crate::proxy::shadowquic_udp::{
     ExtensionRequest, PerConnectionState, ShadowQuicUdpPacket, ShadowUdpReceiver,
     UDP_CONTEXT_ID_RECONNECT_MARGIN, gen_sunny_auth_hash, read_context_id, read_extension_request,
@@ -139,13 +139,9 @@ impl ShadowQuicInbound {
         router
             .dispatch_packet(
                 out_packet,
-                &target,
-                &source_addr,
-                inbound_tag,
-                user,
+                Metadata::udp(&source_addr, &target, inbound_tag).with_user(user),
                 None,
                 idle_timeout,
-                None,
             )
             .await
     }
@@ -215,11 +211,9 @@ impl AnyInbound for ShadowQuicInbound {
                         conns.insert(remote_addr, (conn.clone(), None));
 
                         let res: anyhow::Result<()> = async {
-                            let observer = get_observer();
-                            let mut authed_user: Option<UserAccount> = if is_jls {
-                                conn.jls_chosen_user().and_then(|name| {
-                                    observer.as_ref().and_then(|o| o.user_account(&name))
-                                })
+                            let mut authed_user = if is_jls {
+                                conn.jls_chosen_user()
+                                    .map(|name| UserAccount::new(name.as_str()))
                             } else {
                                 None
                             };
@@ -255,19 +249,15 @@ impl AnyInbound for ShadowQuicInbound {
                                     let received = read_sunny_auth(&mut bistream, session_timeout)
                                         .await
                                         .context("auth failed")?;
-                                    authed_user = observer
-                                        .as_ref()
-                                        .and_then(|o| o.authenticate(&tag, &received))
-                                        .map(|(username, stats)| UserAccount {
-                                            username: Arc::from(username.as_str()),
-                                            stats,
-                                        });
-                                    let local_ok = users_store.load().iter().any(|u| {
-                                        gen_sunny_auth_hash(&u.username, &u.password) == received
-                                    });
-                                    if authed_user.is_none() && !local_ok {
-                                        bail!("Invalid auth hash");
-                                    }
+                                    let users = users_store.load();
+                                    let user = users
+                                        .iter()
+                                        .find(|u| {
+                                            gen_sunny_auth_hash(&u.username, &u.password)
+                                                == received
+                                        })
+                                        .context("Invalid auth hash")?;
+                                    authed_user = Some(UserAccount::new(user.username.as_str()));
                                     if let Some(mut entry) = conns.get_mut(&remote_addr) {
                                         entry.1 = authed_user.as_ref().map(|u| u.username.clone());
                                     }
@@ -298,7 +288,7 @@ impl AnyInbound for ShadowQuicInbound {
                                 let per_conn = per_conn.clone();
                                 let conn = conn.clone();
                                 let user = authed_user.clone();
-                                let remote_addr = conn.remote_address().to_string();
+                                let remote_addr = conn.remote_address();
 
                                 info!("Accepted proxy request from bistream");
                                 tokio::spawn(async move {
@@ -318,7 +308,14 @@ impl AnyInbound for ShadowQuicInbound {
                                                     o = field::Empty
                                                 );
                                                 router
-                                                    .dispatch_stream(bistream, &target, &tag, user)
+                                                    .dispatch_stream(
+                                                        bistream,
+                                                        Metadata::tcp(&target, &tag)
+                                                            .with_source(&TargetAddr::Ip(
+                                                                remote_addr,
+                                                            ))
+                                                            .with_user(user),
+                                                    )
                                                     .instrument(span)
                                                     .await?;
                                             }

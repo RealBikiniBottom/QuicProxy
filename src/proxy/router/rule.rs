@@ -13,6 +13,7 @@ use anyhow::{Result, ensure};
 
 use super::geoip::Geoip;
 use super::geoip::get_geoip_by_tag;
+use super::{Metadata, SniffResult};
 
 #[derive(Clone)]
 pub enum RuleAction {
@@ -24,6 +25,7 @@ pub struct Rule {
     pub domain: Option<Vec<String>>,
     pub domain_suffix: Option<Vec<String>>,
     pub inbounds_tag: Option<Vec<String>>,
+    users: Vec<String>,
     pub source_ip_cidr: Vec<IpNet>,
     pub ip_cidr: Option<Vec<IpNet>>,
     pub port: Option<Vec<u16>>,
@@ -87,6 +89,10 @@ impl Rule {
                     .context("Failed to parse router modes")
             })
             .transpose()?;
+
+        let mut users = cfg.users.clone().unwrap_or_default();
+        users.sort_unstable();
+        users.dedup();
 
         let source_ip_cidr =
             parse_cidrs(cfg.source_ip_cidr.as_deref(), "source_ip_cidr")?.unwrap_or_default();
@@ -192,6 +198,7 @@ impl Rule {
             domain_suffix,
             inbounds_tag,
             geoip,
+            users,
             source_ip_cidr,
             ip_cidr,
             port,
@@ -209,38 +216,45 @@ impl Rule {
             || source_ip.is_some_and(|ip| self.source_ip_cidr.iter().any(|net| net.contains(&ip)))
     }
 
-    pub async fn matches(
+    fn matches_user(&self, metadata: &Metadata<'_>) -> bool {
+        if self.users.is_empty() {
+            return true;
+        }
+        let Some(name) = metadata.username() else {
+            return false;
+        };
+        // The authenticated name is the prefix, so only the first rule entry >= name can start a matching range.
+        let first = self.users.partition_point(|entry| entry.as_str() < name);
+        self.users
+            .get(first)
+            .is_some_and(|entry| entry.starts_with(name))
+    }
+
+    pub(super) fn matches_metadata(&self, metadata: &Metadata<'_>, mode: RouterMode) -> bool {
+        self.mode
+            .as_ref()
+            .is_none_or(|modes| modes.is_empty() || modes.contains(&mode))
+            && self
+                .inbounds_tag
+                .as_ref()
+                .is_none_or(|tags| tags.iter().any(|tag| tag == metadata.inbound_tag))
+            && self
+                .network
+                .as_ref()
+                .is_none_or(|nets| nets.is_empty() || nets.contains(&metadata.network))
+            && self.matches_user(metadata)
+            && self.matches_source(metadata.source_ip())
+    }
+
+    pub(super) async fn matches_target(
         &self,
         target: &TargetAddr,
-        inbound_tag: &str,
-        network: Option<NetworkType>,
-        protocol: Option<&str>,
-        query_type: Option<QTYPE>,
+        sniffed: &SniffResult,
     ) -> (bool, Option<TargetAddr>) {
-        if let Some(inbounds) = &self.inbounds_tag {
-            if !inbounds.is_empty() {
-                if !inbounds.iter().any(|s| s == inbound_tag) {
-                    return (false, None);
-                }
-            }
-        }
-
         if let Some(protocols) = &self.protocol {
             if !protocols.is_empty() {
-                if let Some(ctx_proto) = protocol {
+                if let Some(ctx_proto) = sniffed.protocol {
                     if !protocols.iter().any(|p| p == ctx_proto) {
-                        return (false, None);
-                    }
-                } else {
-                    return (false, None);
-                }
-            }
-        }
-
-        if let Some(networks) = &self.network {
-            if !networks.is_empty() {
-                if let Some(net) = &network {
-                    if !networks.contains(net) {
                         return (false, None);
                     }
                 } else {
@@ -306,7 +320,7 @@ impl Rule {
         }
 
         if let Some(types) = &self.query_type {
-            if let Some(qtype) = query_type {
+            if let Some(qtype) = sniffed.query_type {
                 if !types.contains(&qtype) {
                     return (false, None);
                 }

@@ -1,5 +1,6 @@
 //! Cross-implementation compatibility tests against the sibling anytls-go source tree.
 //! Override its location with `ANYTLS_GO_DIR` when the repositories are not siblings.
+//! Tests skip when the default sibling checkout or Go compiler is missing.
 
 use serde_json::json;
 use std::io::Write;
@@ -25,45 +26,63 @@ struct GoBinaries {
     client: PathBuf,
 }
 
-static GO_BINARIES: LazyLock<GoBinaries> = LazyLock::new(|| {
+static GO_BINARIES: LazyLock<Option<GoBinaries>> = LazyLock::new(|| {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let go_source = std::env::var_os("ANYTLS_GO_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            manifest
-                .parent()
-                .expect("quicproxy must have a parent directory")
-                .join("anytls-go")
-        });
-    assert!(
-        go_source.join("go.mod").is_file(),
-        "anytls-go source not found at {}; set ANYTLS_GO_DIR to override",
-        go_source.display()
-    );
+    let explicit_dir = std::env::var_os("ANYTLS_GO_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let go_source = explicit_dir.clone().unwrap_or_else(|| {
+        manifest
+            .parent()
+            .expect("quicproxy must have a parent directory")
+            .join("anytls-go")
+    });
+    if !go_source.join("go.mod").is_file() {
+        if explicit_dir.is_some() {
+            panic!("anytls-go source not found at {}", go_source.display());
+        }
+        eprintln!(
+            "skipping: anytls-go source not found at {}; set ANYTLS_GO_DIR to override",
+            go_source.display()
+        );
+        return None;
+    }
 
     let output_dir = manifest.join("target/anytls-go-compat");
     std::fs::create_dir_all(&output_dir).expect("create anytls-go test output directory");
     let server = output_dir.join("anytls-server");
     let client = output_dir.join("anytls-client");
-    build_go_binary(&go_source, "./cmd/server", &server);
-    build_go_binary(&go_source, "./cmd/client", &client);
-    GoBinaries { server, client }
+    let require_go = explicit_dir.is_some();
+    if !build_go_binary(&go_source, "./cmd/server", &server, require_go)
+        || !build_go_binary(&go_source, "./cmd/client", &client, require_go)
+    {
+        return None;
+    }
+    Some(GoBinaries { server, client })
 });
 
-fn build_go_binary(source: &Path, package: &str, output: &Path) {
-    let result = Command::new("go")
+fn build_go_binary(source: &Path, package: &str, output: &Path, require_go: bool) -> bool {
+    let result = match Command::new("go")
         .current_dir(source)
         .args(["build", "-trimpath", "-o"])
         .arg(output)
         .arg(package)
         .output()
-        .unwrap_or_else(|e| panic!("failed to execute Go compiler: {e}"));
+    {
+        Ok(result) => result,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !require_go => {
+            eprintln!("skipping: go compiler not found");
+            return false;
+        }
+        Err(e) => panic!("failed to execute Go compiler: {e}"),
+    };
     assert!(
         result.status.success(),
         "failed to build {package} from {}:\n{}",
         source.display(),
         String::from_utf8_lossy(&result.stderr)
     );
+    true
 }
 
 struct ChildGuard {
@@ -121,8 +140,12 @@ fn custom_padding_scheme() -> NamedTempFile {
     file
 }
 
-fn spawn_go_server(port: u16, padding_scheme: Option<&Path>) -> ChildGuard {
-    let mut command = Command::new(&GO_BINARIES.server);
+fn spawn_go_server(
+    binaries: &GoBinaries,
+    port: u16,
+    padding_scheme: Option<&Path>,
+) -> ChildGuard {
+    let mut command = Command::new(&binaries.server);
     command
         .args(["-l", &format!("127.0.0.1:{port}"), "-p", PASSWORD])
         .env("LOG_LEVEL", "warn");
@@ -132,8 +155,8 @@ fn spawn_go_server(port: u16, padding_scheme: Option<&Path>) -> ChildGuard {
     ChildGuard::spawn(command, None)
 }
 
-fn spawn_go_client(socks_port: u16, server_port: u16) -> ChildGuard {
-    let mut command = Command::new(&GO_BINARIES.client);
+fn spawn_go_client(binaries: &GoBinaries, socks_port: u16, server_port: u16) -> ChildGuard {
+    let mut command = Command::new(&binaries.client);
     command
         .args([
             "-l",
@@ -436,12 +459,15 @@ fn rust_inbound_config(anytls_port: u16) -> serde_json::Value {
 
 #[tokio::test]
 async fn rust_outbound_is_compatible_with_go_server() {
+    let Some(go_binaries) = GO_BINARIES.as_ref() else {
+        return;
+    };
     let (tcp_echo, tcp_task) = spawn_tcp_echo().await;
     let (udp_echo, udp_task) = spawn_udp_echo().await;
 
     let go_port = free_tcp_port();
     let padding_scheme = custom_padding_scheme();
-    let mut go_server = spawn_go_server(go_port, Some(padding_scheme.path()));
+    let mut go_server = spawn_go_server(go_binaries, go_port, Some(padding_scheme.path()));
     wait_for_tcp(go_port, &mut go_server, "anytls-go server").await;
 
     let (relay_port, connection_count, relay_task) =
@@ -467,6 +493,9 @@ async fn rust_outbound_is_compatible_with_go_server() {
 
 #[tokio::test]
 async fn go_client_is_compatible_with_rust_inbound() {
+    let Some(go_binaries) = GO_BINARIES.as_ref() else {
+        return;
+    };
     let (tcp_echo, tcp_task) = spawn_tcp_echo().await;
     let (udp_echo, udp_task) = spawn_udp_echo().await;
 
@@ -475,7 +504,7 @@ async fn go_client_is_compatible_with_rust_inbound() {
     wait_for_tcp(anytls_port, &mut rust, "Rust anytls inbound").await;
 
     let socks_port = free_tcp_port();
-    let mut go_client = spawn_go_client(socks_port, anytls_port);
+    let mut go_client = spawn_go_client(go_binaries, socks_port, anytls_port);
     wait_for_tcp(socks_port, &mut go_client, "anytls-go client").await;
 
     assert_tcp_echo(socks_port, tcp_echo, b"go-client-rust-inbound-1").await;

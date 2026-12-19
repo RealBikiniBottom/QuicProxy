@@ -5,10 +5,10 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use crate::utils::error::Context as _;
 use crate::utils::read_ahead;
 use aes_gcm::{Aes128Gcm, KeyInit};
 use anyhow::bail;
-use crate::utils::error::Context as _;
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use bytes::{Buf, BufMut, Bytes, BytesMut};
@@ -20,7 +20,7 @@ use tracing::{Instrument, error, field, info, info_span};
 
 use crate::config::{AuthUser, InboundConfig};
 use crate::proxy::inbound::{AnyInbound, create_tcp_listener};
-use crate::proxy::observe::{UserAccount, get_observer};
+use crate::proxy::observe::UserAccount;
 use crate::proxy::outbound::vmess::vmess_impl::{
     AeadCipher, AeadCipherHelper, CHUNK_SIZE, COMMAND_UDP, ID,
     KDF_SALT_CONST_AEAD_RESP_HEADER_LEN_IV, KDF_SALT_CONST_AEAD_RESP_HEADER_LEN_KEY,
@@ -32,7 +32,7 @@ use crate::proxy::outbound::vmess::vmess_impl::{
     vmess_kdf_1_one_shot, vmess_kdf_3_one_shot,
 };
 use crate::proxy::outbound::{AnyPacket, PacketInfo};
-use crate::proxy::router::get_router;
+use crate::proxy::router::{Metadata, get_router};
 use crate::proxy::{SourceAddr, TargetAddr};
 
 pub struct VmessInbound {
@@ -60,10 +60,6 @@ impl VmessInbound {
             users: Arc::new(ArcSwap::from_pointee(users)),
         })
     }
-
-    fn users_snapshot(&self) -> Vec<AuthUser> {
-        self.users.load().as_ref().clone()
-    }
 }
 
 #[async_trait]
@@ -84,7 +80,7 @@ impl AnyInbound for VmessInbound {
             let (socket, peer_addr) = listener.accept().await?;
             let router = get_router()?;
             let tag = self.tag.clone();
-            let users = self.users_snapshot();
+            let users = self.users.load_full();
             let idle_timeout = self.idle_timeout;
 
             tokio::spawn(async move {
@@ -133,12 +129,8 @@ impl AnyInbound for VmessInbound {
     }
 }
 
-/// Perform the VMess handshake on `stream`: authenticate against `users`, decode
-/// the request header and send the response header. The authenticated user is
-/// resolved through the Observer (None when the Observer is disabled).
 async fn accept<S>(
     mut stream: S,
-    tag: &str,
     users: &[AuthUser],
 ) -> anyhow::Result<(VmessServerStream<S>, Option<UserAccount>)>
 where
@@ -155,7 +147,7 @@ where
     let enc_len: [u8; 18] = prefix[16..34].try_into().unwrap();
     let connection_nonce: [u8; 8] = prefix[34..42].try_into().unwrap();
 
-    let mut authenticated: Option<(ID, u16)> = None;
+    let mut authenticated: Option<(ID, u16, &str)> = None;
     for user in users {
         if user.username.is_empty() {
             continue;
@@ -176,12 +168,12 @@ where
         if let Ok(plain) = aes_gcm_decrypt(len_key, len_iv, &enc_len, Some(&auth_id))
             && let Some(len) = plain.get(..2)
         {
-            authenticated = Some((id, u16::from_be_bytes([len[0], len[1]])));
+            authenticated = Some((id, u16::from_be_bytes([len[0], len[1]]), &user.username));
             break;
         }
     }
 
-    let Some((id, header_len)) = authenticated else {
+    let Some((id, header_len, username)) = authenticated else {
         bail!("VMess authentication failed");
     };
 
@@ -203,13 +195,7 @@ where
         .context("vmess header payload decrypt")?;
 
     let request = parse_request(&header)?;
-    let user = get_observer().and_then(|o| {
-        o.authenticate(tag, &id.cmd_key)
-            .map(|(username, stats)| UserAccount {
-                username: Arc::from(username.as_str()),
-                stats,
-            })
-    });
+    let user = Some(UserAccount::new(username));
 
     let mut server_stream = VmessServerStream::new(stream, request);
     server_stream.send_response_header().await?;
@@ -224,7 +210,7 @@ async fn handle_client(
 ) -> anyhow::Result<()> {
     let peer_addr = socket.peer_addr()?;
 
-    let (stream, user) = accept(socket, tag, users).await?;
+    let (stream, user) = accept(socket, users).await?;
     let is_udp = stream.is_udp;
 
     let router = get_router()?;
@@ -234,13 +220,9 @@ async fn handle_client(
         router
             .dispatch_packet(
                 in_packet,
-                &target,
-                &TargetAddr::Ip(peer_addr),
-                tag,
-                user,
+                Metadata::udp(&TargetAddr::Ip(peer_addr), &target, tag).with_user(user),
                 None,
                 idle_timeout,
-                None,
             )
             .await
     } else {
@@ -253,7 +235,12 @@ async fn handle_client(
             o = field::Empty
         );
         router
-            .dispatch_stream(Box::new(stream), &target, tag, user)
+            .dispatch_stream(
+                Box::new(stream),
+                Metadata::tcp(&target, tag)
+                    .with_source(&TargetAddr::Ip(peer_addr))
+                    .with_user(user),
+            )
             .instrument(span)
             .await
     }
@@ -778,7 +765,7 @@ mod tests {
                 rd: server_rd,
                 wr: server_wr,
             };
-            let (mut server_stream, _user) = accept(stream, "vmess-in", &users).await.unwrap();
+            let (mut server_stream, _user) = accept(stream, &users).await.unwrap();
             assert_eq!(server_stream.dst.to_string(), "example.com:443");
             let mut buf = vec![0u8; payload.len()];
             server_stream.read_exact(&mut buf).await.unwrap();
@@ -878,7 +865,7 @@ mod tests {
                 rd: server_rd,
                 wr: server_wr,
             };
-            let (mut server_stream, _) = accept(stream, "vmess-in", &users).await.unwrap();
+            let (mut server_stream, _) = accept(stream, &users).await.unwrap();
             let mut b = [0u8; 2];
             server_stream.read_exact(&mut b).await.unwrap();
             server_stream.write_all(&b).await.unwrap();
@@ -929,7 +916,7 @@ mod tests {
                 rd: server_rd,
                 wr: server_wr,
             };
-            let result = accept(stream, "vmess-in", &users).await;
+            let result = accept(stream, &users).await;
             assert!(result.is_err(), "unknown uuid must not authenticate");
         };
 
@@ -972,7 +959,8 @@ mod tests {
                 rd: server_rd,
                 wr: server_wr,
             };
-            let (mut server_stream, _) = accept(stream, "vmess-in", &users).await.unwrap();
+            let (mut server_stream, account) = accept(stream, &users).await.unwrap();
+            assert_eq!(account.unwrap().username.as_ref(), UUID);
             let mut b = [0u8; 1];
             server_stream.read_exact(&mut b).await.unwrap();
             assert_eq!(&b, b"x");
