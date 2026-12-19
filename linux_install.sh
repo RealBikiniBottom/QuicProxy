@@ -507,24 +507,35 @@ stop_existing() {
     stopped=true
   fi
 
-  # init.d
   if [[ -f "$INITD_FILE" ]]; then
     log_info "发现 init.d 服务, 正在停止..."
     "$INITD_FILE" stop 2>/dev/null || true
+    if [[ -f /etc/rc.common ]]; then
+      "$INITD_FILE" disable 2>/dev/null || true
+    fi
     update-rc.d -f "${SERVICE_NAME}" remove 2>/dev/null || true
     chkconfig --del "${SERVICE_NAME}" 2>/dev/null || true
     stopped=true
   fi
 
-  local pids
-  pids=$(pgrep -f "quicproxy" 2>/dev/null || true)
+  local pids=""
+  if command -v pgrep &>/dev/null; then
+    pids=$(pgrep -f "quicproxy" 2>/dev/null || true)
+  elif command -v pidof &>/dev/null; then
+    pids=$(pidof quicproxy 2>/dev/null || true)
+  fi
   if [[ -n "$pids" ]]; then
     log_info "终止残留进程 (PID: $(echo $pids | tr '\n' ' '))..."
     for pid in $pids; do
       kill "$pid" 2>/dev/null || true
     done
     sleep 2
-    pids=$(pgrep -f "quicproxy" 2>/dev/null || true)
+    pids=""
+    if command -v pgrep &>/dev/null; then
+      pids=$(pgrep -f "quicproxy" 2>/dev/null || true)
+    elif command -v pidof &>/dev/null; then
+      pids=$(pidof quicproxy 2>/dev/null || true)
+    fi
     if [[ -n "$pids" ]]; then
       for pid in $pids; do
         kill -9 "$pid" 2>/dev/null || true
@@ -578,11 +589,52 @@ UNITEOF
   sleep 2
   if systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
     log_info "systemd 服务运行中 ✓"
-    return 0
   else
     log_warn "systemd 服务可能未正常启动, 查看日志: journalctl -u ${SERVICE_NAME} -f"
-    return 1
   fi
+  return 0
+}
+
+install_openwrt_procd() {
+  log_step "安装 OpenWrt procd 服务..."
+
+  local procd_cmd="\"${BIN_PATH}\" --manage --password \"${PASSWORD}\" --port \"${PORT}\" --host \"${HOST}\" --work-dir \"${WORK_DIR}\""
+  [[ -f "${PERSIST_PATH}" ]] && procd_cmd="${procd_cmd} --persist-file \"${PERSIST_PATH}\""
+
+  if [[ -n "$WEB_DIR" ]] && [[ -d "$WEB_DIR" ]]; then
+    procd_cmd="${procd_cmd} --web-dir \"${WEB_DIR}\""
+  fi
+
+  cat > "$INITD_FILE" << PROCD_EOF
+#!/bin/sh /etc/rc.common
+
+START=99
+STOP=10
+USE_PROCD=1
+
+start_service() {
+  procd_open_instance
+  procd_set_param command ${procd_cmd}
+  procd_set_param respawn
+  procd_set_param limits nofile="65535 65535"
+  procd_set_param stdout 1
+  procd_set_param stderr 1
+  procd_close_instance
+}
+PROCD_EOF
+
+  chmod +x "$INITD_FILE"
+
+  "$INITD_FILE" enable 2>/dev/null || true
+  "$INITD_FILE" start 2>/dev/null || true
+
+  sleep 2
+  if "$INITD_FILE" running 2>/dev/null || "$INITD_FILE" status 2>/dev/null | grep -qi running; then
+    log_info "OpenWrt 服务运行中 ✓"
+  else
+    log_warn "OpenWrt 服务可能未正常启动, 查看日志: logread -e ${SERVICE_NAME}"
+  fi
+  return 0
 }
 
 install_initd() {
@@ -614,21 +666,37 @@ DAEMON="${BIN_PATH}"
 DAEMON_ARGS="${daemon_args}"
 PIDFILE="/var/run/\${NAME}.pid"
 
-test -x \${DAEMON} || exit 0
+test -x "\${DAEMON}" || exit 0
+
+is_running() {
+  [ -f "\${PIDFILE}" ] || return 1
+  pid=\$(cat "\${PIDFILE}" 2>/dev/null) || return 1
+  [ -n "\${pid}" ] && kill -0 "\${pid}" 2>/dev/null
+}
 
 case "\$1" in
   start)
+    if is_running; then
+      echo "\${NAME} is already running"
+      exit 0
+    fi
     echo -n "Starting \${DESC}: \${NAME}"
-    start-stop-daemon --start --quiet --oknodo --background \\
-      --make-pidfile --pidfile \${PIDFILE} \\
-      --chdir "${WORK_DIR}" \\
-      --exec \${DAEMON} -- \${DAEMON_ARGS}
+    # Use short options supported by both BusyBox and Debian start-stop-daemon.
+    if command -v start-stop-daemon >/dev/null 2>&1; then
+      start-stop-daemon -S -q -b -m -p "\${PIDFILE}" -d "${WORK_DIR}" -x "\${DAEMON}" -- \${DAEMON_ARGS}
+    else
+      (cd "${WORK_DIR}" && nohup "\${DAEMON}" \${DAEMON_ARGS} >/dev/null 2>&1 & echo \$! > "\${PIDFILE}")
+    fi
     echo "."
     ;;
   stop)
     echo -n "Stopping \${DESC}: \${NAME}"
-    start-stop-daemon --stop --quiet --oknodo --pidfile \${PIDFILE}
-    rm -f \${PIDFILE}
+    if command -v start-stop-daemon >/dev/null 2>&1; then
+      start-stop-daemon -K -q -p "\${PIDFILE}" 2>/dev/null || true
+    elif is_running; then
+      kill "\$(cat "\${PIDFILE}")" 2>/dev/null || true
+    fi
+    rm -f "\${PIDFILE}"
     echo "."
     ;;
   restart|force-reload)
@@ -637,7 +705,7 @@ case "\$1" in
     \$0 start
     ;;
   status)
-    if start-stop-daemon --status --pidfile \${PIDFILE} 2>/dev/null; then
+    if is_running; then
       echo "\${NAME} is running"
     else
       echo "\${NAME} is not running"
@@ -671,11 +739,10 @@ INITEOF
   sleep 2
   if "$INITD_FILE" status &>/dev/null; then
     log_info "init.d 服务运行中 ✓"
-    return 0
   else
     log_warn "init.d 服务可能未正常启动"
-    return 1
   fi
+  return 0
 }
 
 detect_and_install_service() {
@@ -684,6 +751,9 @@ detect_and_install_service() {
   if command -v systemctl &>/dev/null; then
     log_info "检测到 systemd"
     install_systemd
+  elif [[ -f /etc/rc.common ]]; then
+    log_info "检测到 OpenWrt (procd)"
+    install_openwrt_procd
   elif [[ -d "/etc/init.d" ]] || command -v update-rc.d &>/dev/null || command -v chkconfig &>/dev/null || command -v rc-update &>/dev/null; then
     log_info "检测到 init.d / SysV"
     install_initd
@@ -695,13 +765,30 @@ detect_and_install_service() {
   fi
 }
 
+detect_local_ip() {
+  local ip=""
+  if command -v hostname &>/dev/null; then
+    ip=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
+  fi
+  if [[ -z "$ip" ]] && command -v ip &>/dev/null; then
+    ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "src") {print $(i + 1); exit}}' || true)
+  fi
+  if [[ -z "$ip" ]] && command -v ip &>/dev/null; then
+    ip=$(ip -4 addr show scope global 2>/dev/null | awk '/inet / {sub(/\/.*/, "", $2); print $2; exit}' || true)
+  fi
+  echo "${ip:-YOUR_IP}"
+}
+
 print_success() {
+  local local_ip
+  local_ip=$(detect_local_ip)
+
   echo ""
   echo -e "  ${GREEN}╔══════════════════════════════════════════════════╗${NC}"
   echo -e "  ${GREEN}║        QuicProxy Client 安装完成!                 ║${NC}"
   echo -e "  ${GREEN}╚══════════════════════════════════════════════════╝${NC}"
   echo ""
-  echo -e "  ${CYAN}管理面板:${NC} http://$(hostname -I 2>/dev/null | awk '{print $1}' || echo "YOUR_IP"):${PORT}"
+  echo -e "  ${CYAN}管理面板:${NC} http://${local_ip}:${PORT}"
   echo -e "  ${CYAN}API 密码:${NC}  ${PASSWORD}"
   echo -e "  ${CYAN}Core 目录:${NC} ${CORE_DIR}"
   echo -e "  ${CYAN}配置文件:${NC} ${CONFIG_PATH}"
@@ -726,6 +813,11 @@ print_success() {
     echo -e "    systemctl restart  ${SERVICE_NAME}    # 重启"
     echo -e "    systemctl stop     ${SERVICE_NAME}    # 停止"
     echo -e "    journalctl -u ${SERVICE_NAME} -f      # 查看日志"
+  elif [[ -f /etc/rc.common ]]; then
+    echo -e "    /etc/init.d/${SERVICE_NAME} status    # 查看状态"
+    echo -e "    /etc/init.d/${SERVICE_NAME} restart   # 重启"
+    echo -e "    /etc/init.d/${SERVICE_NAME} stop      # 停止"
+    echo -e "    logread -e ${SERVICE_NAME}            # 查看日志"
   else
     echo -e "    service ${SERVICE_NAME} status        # 查看状态"
     echo -e "    service ${SERVICE_NAME} restart       # 重启"
