@@ -16,6 +16,7 @@ use shadowsocks::{
 use crate::config::OutboundConfig;
 use crate::proxy::outbound::dial::DialOptions;
 use crate::proxy::outbound::{AnyOutbound, AnyPacket, AnyStream, PacketInfo};
+use crate::proxy::shadowsocks_proto::{parse_cipher, target_to_address};
 use crate::proxy::{SourceAddr, TargetAddr};
 use crate::utils::new_io_other_error;
 
@@ -36,19 +37,7 @@ pub struct ShadowsocksOutbound {
 }
 
 fn map_cipher(cipher: &str) -> std::io::Result<shadowsocks::crypto::CipherKind> {
-    use shadowsocks::crypto::CipherKind;
-    match cipher {
-        "aes-128-gcm" => Ok(CipherKind::AES_128_GCM),
-        "aes-256-gcm" => Ok(CipherKind::AES_256_GCM),
-        "chacha20-ietf-poly1305" => Ok(CipherKind::CHACHA20_POLY1305),
-        "2022-blake3-aes-128-gcm" => Ok(CipherKind::AEAD2022_BLAKE3_AES_128_GCM),
-        "2022-blake3-aes-256-gcm" => Ok(CipherKind::AEAD2022_BLAKE3_AES_256_GCM),
-        "2022-blake3-chacha20-poly1305" | "2022-blake3-chacha20-ietf-poly1305" => {
-            Ok(CipherKind::AEAD2022_BLAKE3_CHACHA20_POLY1305)
-        }
-        "rc4-md5" => Ok(CipherKind::SS_RC4_MD5),
-        _ => Err(std::io::Error::other("unsupported cipher")),
-    }
+    parse_cipher(cipher).map_err(|e| std::io::Error::other(e.to_string()))
 }
 
 impl ShadowsocksOutbound {
@@ -60,7 +49,12 @@ impl ShadowsocksOutbound {
             .clone()
             .context(format!("shadowsocks outbound '{}' requires password", tag))?;
 
-        let cipher = cfg.udp_mode_or("chacha20-ietf-poly1305").to_string();
+        let cipher = cfg
+            .method
+            .as_deref()
+            .or(cfg.udp_mod.as_deref())
+            .unwrap_or("chacha20-ietf-poly1305")
+            .to_string();
 
         Ok(Arc::new(Self {
             tag,
@@ -126,7 +120,7 @@ impl AnyOutbound for ShadowsocksOutbound {
             .map_err(|e| new_io_other_error(format!("ss config: {}", e)))?;
 
         let ss_stream =
-            ProxyClientStream::from_stream(ctx, stream, &cfg, (target.host(), target.port()));
+            ProxyClientStream::from_stream(ctx, stream, &cfg, target_to_address(target));
 
         Ok(Box::new(ShadowSocksStream::new(ss_stream)))
     }

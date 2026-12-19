@@ -446,6 +446,10 @@ pub struct InboundConfig {
     pub idle_timeout: Option<u64>,
     pub username: Option<String>,
     pub password: Option<String>,
+    #[serde(alias = "cipher")]
+    pub method: Option<String>,
+    pub network: Option<String>,
+    pub multi_user: Option<bool>,
     /// VMess user id. Like the outbound, vmess has no username/password, so the
     /// primary credential is the UUID (and `users[].username` holds a UUID too).
     pub uuid: Option<String>,
@@ -555,7 +559,9 @@ impl InboundConfig {
                 password: uuid.clone(),
             });
         }
-        if let Some(password) = &self.password {
+        if !self.protocol_type.eq_ignore_ascii_case("shadowsocks")
+            && let Some(password) = &self.password
+        {
             // With no username the password doubles as the identity, so the
             // single-credential style never shows up as a synthetic "default".
             let username = self.username.clone().unwrap_or_else(|| password.clone());
@@ -618,6 +624,8 @@ pub struct OutboundConfig {
     pub idle_timeout: Option<u64>,
     pub username: Option<String>,
     pub password: Option<String>,
+    #[serde(alias = "cipher")]
+    pub method: Option<String>,
     pub uuid: Option<String>,
     pub udp_mod: Option<String>,
     pub congestion_controller: Option<String>,

@@ -1,10 +1,8 @@
-pub mod vmess_impl;
-
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
 use crate::utils::error::Context;
+use anyhow::Result;
 use async_trait::async_trait;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
@@ -12,13 +10,12 @@ use tokio::time::timeout;
 use crate::config::OutboundConfig;
 use crate::proxy::outbound::dial::DialOptions;
 use crate::proxy::outbound::{AnyOutbound, AnyPacket, AnyStream, PacketInfo};
+use crate::proxy::vmess_proto::{Builder, OutboundDatagramVmess, VmessOption};
 use crate::proxy::{SourceAddr, TargetAddr};
 use crate::utils::new_io_other_error;
 
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
-
-use self::vmess_impl::{Builder, OutboundDatagramVmess, VmessOption};
 
 pub struct VmessOutbound {
     tag: String,

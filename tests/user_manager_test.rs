@@ -1,13 +1,17 @@
 use anyhow::{Result, bail};
 use bytes::Bytes;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use quicproxy::bootstrap;
 use quicproxy::config::{Config, OutboundConfig};
 use quicproxy::proxy::TargetAddr;
 use quicproxy::proxy::observe::get_observer;
 use quicproxy::proxy::outbound::anytls::AnytlsOutbound;
 use quicproxy::proxy::outbound::shadowquic::ShadowQuicOutbound;
+use quicproxy::proxy::outbound::shadowsocks::ShadowsocksOutbound;
 use quicproxy::proxy::outbound::trojan::TrojanOutbound;
 use quicproxy::proxy::outbound::vmess::VmessOutbound;
+use quicproxy::proxy::shadowsocks_proto::derive_aead2022_key;
 use quicproxy::proxy::outbound::{AnyOutbound, AnyStream};
 use serde::Deserialize;
 use serde_json::json;
@@ -47,6 +51,7 @@ struct Ports {
     trojan: u16,
     anytls: u16,
     vmess: u16,
+    shadowsocks: u16,
     shadowquic: u16,
 }
 
@@ -56,16 +61,20 @@ impl Ports {
         let trojan = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let anytls = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let vmess = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let shadowsocks = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let shadowquic = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         Self {
             api: api.local_addr().unwrap().port(),
             trojan: trojan.local_addr().unwrap().port(),
             anytls: anytls.local_addr().unwrap().port(),
             vmess: vmess.local_addr().unwrap().port(),
+            shadowsocks: shadowsocks.local_addr().unwrap().port(),
             shadowquic: shadowquic.local_addr().unwrap().port(),
         }
     }
 }
+
+const SS_SERVER_KEY_B64: &str = "AQEBAQEBAQEBAQEBAQEBAQ==";
 
 struct TestCore {
     shutdown: oneshot::Sender<()>,
@@ -97,6 +106,14 @@ impl TestCore {
                     "type": "vmess",
                     "address": "127.0.0.1",
                     "port": ports.vmess
+                },
+                "ss_in": {
+                    "type": "shadowsocks",
+                    "address": "127.0.0.1",
+                    "port": ports.shadowsocks,
+                    "method": "2022-blake3-aes-128-gcm",
+                    "password": SS_SERVER_KEY_B64,
+                    "multi_user": true
                 },
                 "sq_in": {
                     "type": "shadowquic",
@@ -146,6 +163,7 @@ impl TestCore {
             ("trojan_in", ports.trojan),
             ("anytls_in", ports.anytls),
             ("vmess_in", ports.vmess),
+            ("ss_in", ports.shadowsocks),
         ] {
             wait_for_tcp(port, name).await;
         }
@@ -356,6 +374,23 @@ fn vmess_client(port: u16, username: &str) -> Arc<dyn AnyOutbound> {
     VmessOutbound::new("vmess_test".into(), &cfg).unwrap()
 }
 
+fn shadowsocks_client(port: u16, password: &str) -> Arc<dyn AnyOutbound> {
+    let user_key = derive_aead2022_key(
+        shadowsocks::crypto::CipherKind::AEAD2022_BLAKE3_AES_128_GCM,
+        password,
+    );
+    let user_key_b64 = BASE64_STANDARD.encode(&user_key);
+    let cfg = outbound_config(json!({
+        "type": "shadowsocks",
+        "address": "127.0.0.1",
+        "port": port,
+        "method": "2022-blake3-aes-128-gcm",
+        "password": format!("{SS_SERVER_KEY_B64}:{user_key_b64}"),
+        "connect_timeout": 3
+    }));
+    ShadowsocksOutbound::new("ss_test".into(), &cfg).unwrap()
+}
+
 fn shadowquic_client(port: u16, username: &str, password: &str) -> Arc<dyn AnyOutbound> {
     let cfg = outbound_config(json!({
         "type": "shadowquic",
@@ -521,6 +556,7 @@ async fn add_update_and_delete_users_propagate_to_inbounds_and_kill_active_conne
         ("trojan", trojan_client(core.ports.trojan, "seed-pw")),
         ("anytls", anytls_client(core.ports.anytls, "seed-pw")),
         ("vmess", vmess_client(core.ports.vmess, "seed")),
+        ("shadowsocks", shadowsocks_client(core.ports.shadowsocks, "seed-pw")),
         ("shadowquic", shadowquic_client(core.ports.shadowquic, "seed", "seed-pw")),
     ] {
         tcp_echo_via(&client, echo_addr, b"seed")
@@ -532,6 +568,7 @@ async fn add_update_and_delete_users_propagate_to_inbounds_and_kill_active_conne
         ("trojan", trojan_client(core.ports.trojan, "alice-pw-1")),
         ("anytls", anytls_client(core.ports.anytls, "alice-pw-1")),
         ("vmess", vmess_client(core.ports.vmess, "alice")),
+        ("shadowsocks", shadowsocks_client(core.ports.shadowsocks, "alice-pw-1")),
         ("shadowquic", shadowquic_client(core.ports.shadowquic, "alice", "alice-pw-1")),
     ] {
         assert!(
@@ -549,6 +586,7 @@ async fn add_update_and_delete_users_propagate_to_inbounds_and_kill_active_conne
         ("trojan", trojan_client(core.ports.trojan, "alice-pw-1")),
         ("anytls", anytls_client(core.ports.anytls, "alice-pw-1")),
         ("vmess", vmess_client(core.ports.vmess, "alice")),
+        ("shadowsocks", shadowsocks_client(core.ports.shadowsocks, "alice-pw-1")),
         ("shadowquic", shadowquic_client(core.ports.shadowquic, "alice", "alice-pw-1")),
     ] {
         tcp_echo_via(&client, echo_addr, b"hello")
@@ -558,7 +596,7 @@ async fn add_update_and_delete_users_propagate_to_inbounds_and_kill_active_conne
 
     let before_update = core
         .wait_for_user_stats("alice", |s| {
-            s.tcp_conns == 0 && s.upload > 0 && s.download > 0 && s.total_tcp >= 4
+            s.tcp_conns == 0 && s.upload > 0 && s.download > 0 && s.total_tcp >= 5
         })
         .await;
 
@@ -575,6 +613,7 @@ async fn add_update_and_delete_users_propagate_to_inbounds_and_kill_active_conne
     for (name, client) in [
         ("trojan", trojan_client(core.ports.trojan, "alice-pw-1")),
         ("anytls", anytls_client(core.ports.anytls, "alice-pw-1")),
+        ("shadowsocks", shadowsocks_client(core.ports.shadowsocks, "alice-pw-1")),
         ("shadowquic", shadowquic_client(core.ports.shadowquic, "alice", "alice-pw-1")),
     ] {
         assert!(
@@ -586,6 +625,7 @@ async fn add_update_and_delete_users_propagate_to_inbounds_and_kill_active_conne
     for (name, client) in [
         ("trojan", trojan_client(core.ports.trojan, "alice-pw-2")),
         ("anytls", anytls_client(core.ports.anytls, "alice-pw-2")),
+        ("shadowsocks", shadowsocks_client(core.ports.shadowsocks, "alice-pw-2")),
         ("shadowquic", shadowquic_client(core.ports.shadowquic, "alice", "alice-pw-2")),
     ] {
         tcp_echo_via(&client, echo_addr, b"new")
@@ -631,6 +671,7 @@ async fn add_update_and_delete_users_propagate_to_inbounds_and_kill_active_conne
         ("trojan", trojan_client(core.ports.trojan, "alice-pw-2")),
         ("anytls", anytls_client(core.ports.anytls, "alice-pw-2")),
         ("vmess", vmess_client(core.ports.vmess, "alice")),
+        ("shadowsocks", shadowsocks_client(core.ports.shadowsocks, "alice-pw-2")),
         ("shadowquic", shadowquic_client(core.ports.shadowquic, "alice", "alice-pw-2")),
     ] {
         assert!(

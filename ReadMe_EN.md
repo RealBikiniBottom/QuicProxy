@@ -55,6 +55,8 @@ Inbound:
 - AnyTLS
 - AnyTLS-JLS
 - Trojan
+- VMess
+- Shadowsocks
 - DNS (DNS-over-HTTPS, RFC 8484, JLS supported)
 
 Outbound:

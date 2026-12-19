@@ -13,7 +13,7 @@ use tokio_rustls::{TlsConnector, rustls};
 use crate::config::{OutboundConfig, TransportConfig};
 use crate::proxy::outbound::dial::DialOptions;
 use crate::proxy::outbound::pool::PoolOutbound;
-use crate::proxy::outbound::transport::wrap_transport_stream;
+use crate::proxy::transport::wrap_transport_stream;
 use crate::proxy::{
     SourceAddr, TargetAddr, TlsConfig,
     outbound::{AnyOutbound, AnyPacket, AnyStream, LazyHandshakeStream, PacketInfo},

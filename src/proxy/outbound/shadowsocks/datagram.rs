@@ -11,6 +11,7 @@ use shadowsocks::{
 use tokio::io::ReadBuf;
 use tracing::debug;
 
+use crate::proxy::shadowsocks_proto::{address_to_target, target_to_address};
 use crate::proxy::{TargetAddr, outbound::PacketInfo};
 
 pub struct OutboundDatagramShadowsocks<S> {
@@ -84,8 +85,7 @@ where
         if let &mut Some((ref dst_addr, ref data)) = pkt_container {
             let data: &bytes::Bytes = data;
             let data_len = data.len();
-            let addr: shadowsocks::relay::Address =
-                (dst_addr.host().to_string(), dst_addr.port()).into();
+            let addr = target_to_address(dst_addr);
 
             let n =
                 ready!(inner.poll_send_to_with_ctrl(*remote_addr, &addr, ss_control, data, cx))?;
@@ -138,10 +138,7 @@ where
 
         match rv {
             Ok((n, src, ..)) => {
-                let src_addr = match src {
-                    shadowsocks::relay::Address::SocketAddress(a) => TargetAddr::Ip(a),
-                    _ => TargetAddr::dummy(),
-                };
+                let src_addr = address_to_target(src);
                 Poll::Ready(Some((
                     src_addr,
                     TargetAddr::dummy(),

@@ -1,12 +1,19 @@
 pub mod anytls;
+pub mod context;
 pub mod doh;
 pub mod http;
+pub mod listener;
 pub mod mix;
-mod password_users;
 pub mod shadowquic;
+pub mod shadowsocks;
 pub mod socks5;
 pub mod trojan;
+pub mod udp;
+mod uri;
+mod users;
 pub mod vmess;
+
+pub(crate) use uri::{SubUri, encode_uri_component};
 
 #[cfg(feature = "premium")]
 pub use crate::premium::tun;
@@ -19,6 +26,7 @@ use crate::proxy::inbound::doh::DohInbound;
 use crate::proxy::inbound::http::HttpInbound;
 use crate::proxy::inbound::mix::MixInbound;
 use crate::proxy::inbound::shadowquic::ShadowQuicInbound;
+use crate::proxy::inbound::shadowsocks::ShadowsocksInbound;
 use crate::proxy::inbound::socks5::Socks5Inbound;
 use crate::proxy::inbound::trojan::TrojanInbound;
 use crate::proxy::inbound::vmess::VmessInbound;
@@ -30,55 +38,10 @@ use crate::utils::system_proxy::{SystemProxyGuard, set_system_proxy};
 use anyhow::bail;
 use async_trait::async_trait;
 use dashmap::DashMap;
-use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::error;
-
-/// Encode everything except the RFC 3986 unreserved characters so a value can be
-/// safely embedded in a URI userinfo, query or fragment component.
-const URI_COMPONENT: &AsciiSet = &CONTROLS
-    .add(b' ')
-    .add(b'!')
-    .add(b'"')
-    .add(b'#')
-    .add(b'$')
-    .add(b'%')
-    .add(b'&')
-    .add(b'\'')
-    .add(b'(')
-    .add(b')')
-    .add(b'*')
-    .add(b'+')
-    .add(b',')
-    .add(b'/')
-    .add(b':')
-    .add(b';')
-    .add(b'=')
-    .add(b'?')
-    .add(b'@')
-    .add(b'[')
-    .add(b'\\')
-    .add(b']')
-    .add(b'^')
-    .add(b'`')
-    .add(b'{')
-    .add(b'|')
-    .add(b'}');
-
-pub(crate) fn encode_uri_component(value: &str) -> String {
-    utf8_percent_encode(value, URI_COMPONENT).to_string()
-}
-
-/// Bracket an IPv6 literal so it can be used as a URI authority.
-pub(crate) fn uri_host(host: &str) -> String {
-    if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]")
-    } else {
-        host.to_string()
-    }
-}
 
 fn proxy_users(cfg: &InboundConfig) -> Option<Arc<[AuthUser]>> {
     let mut users = cfg.users.clone();
@@ -126,6 +89,11 @@ pub fn init_inbounds(cfg: &Config) -> anyhow::Result<mpsc::UnboundedReceiver<any
             "trojan" => Arc::new(TrojanInbound::new(name_clone, item, merged_users.clone())?),
             "anytls" => Arc::new(AnytlsInbound::new(name_clone, item, merged_users.clone())?),
             "vmess" => Arc::new(VmessInbound::new(name_clone, item, merged_users.clone())?),
+            "shadowsocks" => Arc::new(ShadowsocksInbound::new(
+                name_clone,
+                item,
+                merged_users.clone(),
+            )?),
             "dns" => Arc::new(DohInbound::new(name_clone, item)?),
             #[cfg(feature = "premium")]
             "tun" => Arc::new(TunInbound::new(name_clone, item)),
@@ -294,22 +262,8 @@ pub async fn apply_user_change(user: &AuthUser, remove: bool) -> anyhow::Result<
 
 #[cfg(test)]
 mod tests {
-    use super::{create_tcp_listener, encode_uri_component, uri_host};
+    use super::create_tcp_listener;
     use tokio::net::TcpStream;
-
-    #[test]
-    fn uri_component_encodes_reserved_characters() {
-        assert_eq!(encode_uri_component("my tag"), "my%20tag");
-        assert_eq!(encode_uri_component("a&b=c"), "a%26b%3Dc");
-        assert_eq!(encode_uri_component("cdn.example.com"), "cdn.example.com");
-    }
-
-    #[test]
-    fn uri_host_brackets_ipv6_only() {
-        assert_eq!(uri_host("2001:db8::1"), "[2001:db8::1]");
-        assert_eq!(uri_host("1.2.3.4"), "1.2.3.4");
-        assert_eq!(uri_host("[2001:db8::1]"), "[2001:db8::1]");
-    }
 
     #[tokio::test]
     async fn unspecified_ipv6_listener_accepts_both_ip_families() {

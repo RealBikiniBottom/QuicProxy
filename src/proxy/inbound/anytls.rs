@@ -1,10 +1,12 @@
-use super::password_users::PasswordUsers;
+use super::context::{ConnMeta, InboundContext, InboundOutcome};
+use super::listener::{
+    StreamAcceptor, TcpProtocolHandler, TcpServerConfig, TlsPolicy, serve_tcp,
+};
+use super::users::PasswordUsers;
 use crate::config::{AuthUser, InboundConfig};
-use crate::proxy::TlsConfig;
 use crate::proxy::anytls_proto::*;
 use crate::proxy::observe::UserAccount;
-use crate::proxy::outbound::{AnyPacket, PacketInfo};
-use crate::proxy::router::{Metadata, Router, get_router};
+use crate::proxy::outbound::{AnyPacket, AnyStream, PacketInfo};
 use crate::proxy::{SessionCloser, SourceAddr, TargetAddr, inbound};
 use crate::utils::new_io_other_error;
 use anyhow::{Result, bail};
@@ -17,9 +19,8 @@ use std::sync::{Arc, Mutex as SyncMutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::sync::{Mutex, mpsc};
-use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::PollSender;
-use tracing::{Instrument, debug, error, field, info, info_span, warn};
+use tracing::{debug, warn};
 
 // ─── Inbound Stream / UDP ─────────────────────────────────────────────────────
 
@@ -258,35 +259,31 @@ enum StreamState {
 
 /// Server-side session: one per TLS connection, manages multiplexed streams.
 struct InboundSession {
-    /// Map stream_id -> stream state
     streams: Arc<DashMap<u32, StreamState>>,
-    /// Write channel to the TLS write loop
     write_tx: mpsc::Sender<Frame>,
-    /// Tag of this inbound
-    tag: String,
-    /// Client address
     peer_addr: SocketAddr,
-    /// Router
-    router: Arc<Router>,
-    /// UDP timeout
-    udp_timeout: Duration,
-    /// Authenticated user, if user management is enabled.
+    ctx: InboundContext,
     user: Option<UserAccount>,
     closer: Arc<SessionCloser>,
 }
 
-impl InboundSession {
-    async fn new(
-        tls_stream: tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
-        tag: String,
-        peer_addr: SocketAddr,
-        router: Arc<Router>,
-        udp_timeout: Duration,
-        users: Arc<PasswordUsers>,
-    ) -> Result<()> {
-        let (mut tls_read, mut tls_write) = tokio::io::split(tls_stream);
+struct PreparedAnytlsSession {
+    session: Arc<InboundSession>,
+    frames: FrameReader<tokio::io::ReadHalf<AnyStream>>,
+    write_half: tokio::io::WriteHalf<AnyStream>,
+    write_rx: mpsc::Receiver<Frame>,
+    client_ver: u8,
+}
 
-        // 1. Read authentication header
+impl InboundSession {
+    async fn handshake(
+        stream: AnyStream,
+        peer_addr: SocketAddr,
+        ctx: InboundContext,
+        users: Arc<PasswordUsers>,
+    ) -> Result<PreparedAnytlsSession> {
+        let (mut tls_read, tls_write) = tokio::io::split(stream);
+
         let mut auth_buf = [0u8; AUTH_HASH_SIZE];
         tls_read.read_exact(&mut auth_buf).await?;
 
@@ -299,7 +296,6 @@ impl InboundSession {
         };
         let user = identity.account();
 
-        // Read padding0 length and discard padding0
         let padding0_len = tls_read.read_u16().await?;
         if padding0_len > 0 {
             let mut padding = vec![0u8; padding0_len as usize];
@@ -308,12 +304,10 @@ impl InboundSession {
 
         debug!("Anytls inbound auth success from {}", peer_addr);
 
-        // 2. Read cmdSettings. The client may pipeline its first SYN/PSH right behind it,
-        // so the same reader (and its buffer) carries on into the read loop.
         let mut frames = FrameReader::new(tls_read);
         let (cmd, _stream_id, settings_data) = frames.read_frame().await?;
+        let mut tls_write = tls_write;
         if cmd != Command::Settings {
-            // Protocol violation: send cmdAlert and close
             let alert = format!("expected cmdSettings, got cmd={:?}", cmd);
             write_frame(&mut tls_write, 0, Command::Alert, alert.as_bytes()).await?;
             return Err(new_io_other_error(alert).into());
@@ -326,24 +320,38 @@ impl InboundSession {
             String::from_utf8_lossy(&settings_data)
         );
 
-        // 3. Start session
         let (write_tx, write_rx) = mpsc::channel(SESSION_QUEUE_CAPACITY);
         let session = Arc::new(Self {
             streams: Arc::new(DashMap::new()),
             write_tx,
-            tag,
             peer_addr,
-            router,
-            udp_timeout,
+            ctx,
             user,
             closer: Arc::new(SessionCloser::new()),
         });
 
-        // Send cmdServerSettings if client version >= 2
+        Ok(PreparedAnytlsSession {
+            session,
+            frames,
+            write_half: tls_write,
+            write_rx,
+            client_ver,
+        })
+    }
+
+    async fn run(prepared: PreparedAnytlsSession) -> Result<()> {
+        let PreparedAnytlsSession {
+            session,
+            frames,
+            mut write_half,
+            write_rx,
+            client_ver,
+        } = prepared;
+
         if client_ver >= 2 {
             let settings = format!("v={}\n", PROTOCOL_VERSION);
             write_frame(
-                &mut tls_write,
+                &mut write_half,
                 0,
                 Command::ServerSettings,
                 settings.as_bytes(),
@@ -351,16 +359,14 @@ impl InboundSession {
             .await?;
         }
 
-        // Spawn write loop
         let write_closer = session.closer.clone();
         tokio::spawn(async move {
-            if let Err(e) = Self::write_loop(tls_write, write_rx, write_closer.clone()).await {
+            if let Err(e) = Self::write_loop(write_half, write_rx, write_closer.clone()).await {
                 debug!("Anytls inbound session write loop ended: {:?}", e);
             }
             write_closer.close();
         });
 
-        // Run read loop (blocking)
         let result = session.read_loop(frames).await;
         session.closer.close();
         session.streams.clear();
@@ -493,34 +499,12 @@ impl InboundSession {
 
         self.streams.insert(stream_id, StreamState::Active(data_tx));
 
-        let router = self.router.clone();
-        let tag = self.tag.clone();
+        let ctx = self.ctx.clone();
         let peer_addr = self.peer_addr;
         let user = self.user.clone();
-        let span = info_span!(
-            "tcp",
-            i = tag,
-            s = self.peer_addr.to_string(),
-            d = field::Empty,
-            r = field::Empty,
-            o = field::Empty
-        );
-        tokio::spawn(
-            async move {
-                if let Err(e) = router
-                    .dispatch_stream(
-                        stream,
-                        Metadata::tcp(&target, &tag)
-                            .with_source(&TargetAddr::Ip(peer_addr))
-                            .with_user(user),
-                    )
-                    .await
-                {
-                    error!("Anytls inbound TCP routing error: {:#}", e);
-                }
-            }
-            .instrument(span),
-        );
+        tokio::spawn(async move {
+            ctx.dispatch_tcp(stream, peer_addr, target, user).await;
+        });
     }
 
     /// Handle UoT Request: parse destination, create UDP socket and dispatch.
@@ -580,50 +564,24 @@ impl InboundSession {
         // Transition to Active and consume the WaitingUotRequest entry
         self.streams.insert(stream_id, StreamState::Active(data_tx));
 
-        let router = self.router.clone();
-        let tag = self.tag.clone();
+        let ctx = self.ctx.clone();
+        let peer_addr = self.peer_addr;
         let user = self.user.clone();
-        let udp_timeout = self.udp_timeout;
-        let span = info_span!(
-            "udp",
-            i = tag,
-            s = self.peer_addr.to_string(),
-            d = field::Empty,
-            r = field::Empty,
-            o = field::Empty
-        );
-        tokio::spawn(
-            async move {
-                // In non-connect mode the request carries a placeholder
-                // (usually 0.0.0.0:0) and every packet names its own
-                // destination. Route on the first real destination like the
-                // SOCKS5 inbound does; the placeholder would pick the wrong
-                // rule and bind the outbound socket for the wrong address.
-                let (target, first_packet) = if is_connect {
-                    (real_target, None)
-                } else {
-                    match udp.recv_from().await {
-                        Ok((_, target, payload)) => (target, Some(payload)),
-                        Err(e) => {
-                            debug!("Anytls inbound UoT closed before the first packet: {e}");
-                            return;
-                        }
+        tokio::spawn(async move {
+            let (target, first_packet) = if is_connect {
+                (real_target, None)
+            } else {
+                match udp.recv_from().await {
+                    Ok((_, target, payload)) => (target, Some(payload)),
+                    Err(e) => {
+                        debug!("Anytls inbound UoT closed before the first packet: {e}");
+                        return;
                     }
-                };
-                if let Err(e) = router
-                    .dispatch_packet(
-                        udp,
-                        Metadata::udp(&client_addr, &target, &tag).with_user(user),
-                        first_packet,
-                        udp_timeout,
-                    )
-                    .await
-                {
-                    error!("Anytls inbound UDP routing error: {:#}", e);
                 }
-            }
-            .instrument(span),
-        );
+            };
+            ctx.dispatch_udp(udp, peer_addr, target, user, first_packet)
+                .await;
+        });
     }
 }
 
@@ -695,7 +653,35 @@ pub struct AnytlsInbound {
     address: SocketAddr,
     idle_timeout: Duration,
     users: Arc<PasswordUsers>,
-    tls: TlsConfig,
+    acceptor: StreamAcceptor,
+}
+
+struct AnytlsProtocolHandler {
+    users: Arc<PasswordUsers>,
+}
+
+#[async_trait]
+impl TcpProtocolHandler for AnytlsProtocolHandler {
+    async fn accept(
+        &self,
+        stream: AnyStream,
+        meta: ConnMeta,
+        ctx: &InboundContext,
+    ) -> Result<InboundOutcome> {
+        let prepared = InboundSession::handshake(
+            stream,
+            meta.peer_addr,
+            ctx.clone(),
+            self.users.clone(),
+        )
+        .await?;
+        let peer = meta.peer_addr;
+        Ok(InboundOutcome::Custom(Box::pin(async move {
+            if let Err(e) = InboundSession::run(prepared).await {
+                debug!("Anytls inbound session ended for {}: {:?}", peer, e);
+            }
+        })))
+    }
 }
 
 impl AnytlsInbound {
@@ -704,8 +690,7 @@ impl AnytlsInbound {
             bail!("anytls inbound '{}' requires password", tag);
         }
 
-        let tls = TlsConfig::from_inbound(cfg)?;
-
+        let acceptor = StreamAcceptor::from_config(cfg, TlsPolicy::Required, "Anytls")?;
         let address = cfg.socket_addr()?;
 
         Ok(Self {
@@ -713,68 +698,8 @@ impl AnytlsInbound {
             users: Arc::new(PasswordUsers::new("anytls", users)?),
             address,
             idle_timeout: cfg.idle_timeout_or(Duration::from_secs(60)),
-            tls,
+            acceptor,
         })
-    }
-
-    async fn listen_tcp(&self) -> Result<()> {
-        let listener = super::create_tcp_listener(self.address)?;
-
-        let server_config = crate::utils::tls::server_config(&self.tls, "Anytls")?;
-
-        let tls_acceptor = TlsAcceptor::from(Arc::new(server_config));
-
-        info!("Anytls inbound listening on {}", self.address);
-
-        loop {
-            let (socket, peer_addr) = match listener.accept().await {
-                Ok(conn) => conn,
-                Err(e) => {
-                    error!("Anytls inbound accept error: {}", e);
-                    continue;
-                }
-            };
-
-            let router = get_router()?;
-            let users = self.users.clone();
-            let tag = self.tag.clone();
-            let udp_timeout = self.idle_timeout;
-            let acceptor = tls_acceptor.clone();
-            let tls = self.tls.clone();
-
-            info!("Anytls inbound accept from {}", peer_addr);
-            tokio::spawn(async move {
-                let tls_stream =
-                    match tokio::time::timeout(Duration::from_secs(30), acceptor.accept(socket))
-                        .await
-                    {
-                        Ok(Ok(s)) => {
-                            if let Err(e) =
-                                crate::proxy::verify_jls_connection(&tls, s.get_ref().1.jls_state())
-                            {
-                                error!("Anytls inbound JLS error from {}: {}", peer_addr, e);
-                                return;
-                            }
-                            s
-                        }
-                        Ok(Err(e)) => {
-                            error!("Anytls inbound TLS error from {}: {}", peer_addr, e);
-                            return;
-                        }
-                        Err(_) => {
-                            error!("Anytls inbound TLS timeout from {}", peer_addr);
-                            return;
-                        }
-                    };
-
-                if let Err(e) =
-                    InboundSession::new(tls_stream, tag, peer_addr, router, udp_timeout, users)
-                        .await
-                {
-                    debug!("Anytls inbound session ended for {}: {:?}", peer_addr, e);
-                }
-            });
-        }
     }
 }
 
@@ -789,7 +714,22 @@ impl AnyInbound for AnytlsInbound {
     }
 
     async fn listen(&self) -> Result<()> {
-        self.listen_tcp().await
+        let handler = Arc::new(AnytlsProtocolHandler {
+            users: self.users.clone(),
+        });
+        serve_tcp(
+            TcpServerConfig {
+                address: self.address,
+                tag: self.tag.clone(),
+                protocol: "anytls",
+                idle_timeout: self.idle_timeout,
+                handshake_timeout: Duration::from_secs(30),
+                set_system_proxy: false,
+            },
+            self.acceptor.clone(),
+            handler,
+        )
+        .await
     }
 
     fn supports_users(&self) -> bool {
@@ -806,33 +746,27 @@ impl AnyInbound for AnytlsInbound {
     }
 
     fn build_sub_link(&self, host: &str, user: &AuthUser, name: &str) -> Vec<String> {
-        use crate::proxy::inbound::{encode_uri_component, uri_host};
+        use crate::proxy::inbound::SubUri;
 
         if !self.users.contains(&user.username) {
             return Vec::new();
         }
 
-        let host = uri_host(host);
-        let mut params: Vec<String> = Vec::new();
-        if let Some(sni) = self.tls.sni.as_deref().filter(|s| !s.is_empty()) {
-            params.push(format!("sni={}", encode_uri_component(sni)));
-        }
-        if self.tls.enable_jls {
-            params.push(format!("jls_u={}", encode_uri_component(&user.username)));
-            params.push(format!("jls_p={}", encode_uri_component(&user.password)));
-        }
-        let query = if params.is_empty() {
-            String::new()
-        } else {
-            format!("?{}", params.join("&"))
+        let Some(mut uri) = SubUri::new("anytls", host, self.address.port()) else {
+            return Vec::new();
         };
-
-        vec![format!(
-            "anytls://{}@{host}:{}/{query}#{}",
-            encode_uri_component(&user.password),
-            self.address.port(),
-            encode_uri_component(name),
-        )]
+        uri.userinfo(&user.password).path("/");
+        if let Some(tls) = self.acceptor.tls_config() {
+            if let Some(sni) = tls.sni.as_deref().filter(|s| !s.is_empty()) {
+                uri.query("sni", sni);
+            }
+            if tls.enable_jls {
+                uri.query("jls_u", &user.username);
+                uri.query("jls_p", &user.password);
+            }
+        }
+        uri.fragment(name);
+        vec![uri.finish()]
     }
 }
 

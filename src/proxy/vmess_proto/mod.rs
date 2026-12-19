@@ -1,3 +1,4 @@
+mod body;
 mod cipher;
 mod client;
 mod datagram;
@@ -6,7 +7,10 @@ mod kdf;
 mod stream;
 mod user;
 
-pub(crate) use cipher::{AeadCipher, AeadCipherHelper, VmessSecurity};
+pub(crate) use body::{BodyConfig, VmessBodyStream};
+pub(crate) use header::{
+    aes_gcm_decrypt, aes_gcm_encrypt, auth_id_cipher, decrypt_auth_id, read_vmess_addr,
+};
 pub(crate) use kdf::{
     KDF_SALT_CONST_AEAD_RESP_HEADER_LEN_IV, KDF_SALT_CONST_AEAD_RESP_HEADER_LEN_KEY,
     KDF_SALT_CONST_AEAD_RESP_HEADER_PAYLOAD_IV, KDF_SALT_CONST_AEAD_RESP_HEADER_PAYLOAD_KEY,
@@ -15,11 +19,14 @@ pub(crate) use kdf::{
     KDF_SALT_CONST_VMESS_HEADER_PAYLOAD_LENGTH_AEAD_KEY, vmess_kdf_1_one_shot,
     vmess_kdf_3_one_shot,
 };
-pub(crate) use user::{ID, new_id, parse_uuid};
+pub(crate) use user::{new_id, parse_uuid};
 
 pub(crate) const VERSION: u8 = 1;
 
-pub(crate) const OPTION_CHUNK_STREAM: u8 = 1;
+pub(crate) const OPTION_CHUNK_STREAM: u8 = 0x01;
+pub(crate) const OPTION_CHUNK_MASKING: u8 = 0x04;
+pub(crate) const OPTION_GLOBAL_PADDING: u8 = 0x08;
+pub(crate) const OPTION_AUTHENTICATED_LENGTH: u8 = 0x10;
 
 type Security = u8;
 
@@ -30,8 +37,9 @@ pub(crate) const SECURITY_NONE: Security = 5;
 pub(crate) const COMMAND_TCP: u8 = 1;
 pub(crate) const COMMAND_UDP: u8 = 2;
 
-pub(crate) const CHUNK_SIZE: usize = 1 << 14;
 pub(crate) const MAX_CHUNK_SIZE: usize = 17 * 1024;
+pub(crate) const MAX_PADDING_SIZE: usize = 64;
+pub(crate) const WRITE_CHUNK_SIZE: usize = 15_000;
 
 pub use client::{Builder, VmessOption};
 pub use datagram::OutboundDatagramVmess;

@@ -19,6 +19,7 @@ pub const KDF_SALT_CONST_VMESS_HEADER_PAYLOAD_LENGTH_AEAD_KEY: &[u8; 28] =
     b"VMess Header AEAD Key_Length";
 pub const KDF_SALT_CONST_VMESS_HEADER_PAYLOAD_LENGTH_AEAD_IV: &[u8; 30] =
     b"VMess Header AEAD Nonce_Length";
+pub const KDF_SALT_CONST_AUTH_LEN: &[u8; 8] = b"auth_len";
 
 macro_rules! impl_hmac_kdf {
     ($name:ident, $inner:ty) => {

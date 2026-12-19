@@ -349,10 +349,6 @@ impl Router {
         inbound_stream: AnyStream,
         metadata: Metadata<'_>,
     ) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            metadata.network == NetworkType::Tcp,
-            "Expected TCP metadata"
-        );
         let decision = self.select_out(&metadata, None).await;
         let start_time = now();
 
@@ -540,10 +536,6 @@ impl Router {
         payload: Option<Bytes>,
         timeout_duration: Duration,
     ) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            metadata.network == NetworkType::Udp,
-            "Expected UDP metadata"
-        );
         let source_addr = metadata.source.context("Missing UDP source address")?;
         let original_target = metadata.target;
         let decision = self.select_out(&metadata, payload.as_deref()).await;

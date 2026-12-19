@@ -1,20 +1,22 @@
-use crate::config::{AuthUser, InboundConfig};
-use crate::proxy::TargetAddr;
-use crate::proxy::inbound::AnyInbound;
-use crate::proxy::inbound::http::{self, StreamHandler};
-use crate::proxy::inbound::socks5::{self, Socks5Handler};
-use crate::proxy::router::{Metadata, get_router};
-use crate::utils::error::Context;
-use crate::utils::{format_duration, now};
-use anyhow::bail;
-use async_trait::async_trait;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::time;
-use tracing::{Instrument, error, field, info, info_span};
 
-use super::{create_tcp_listener, setup_system_proxy};
+use async_trait::async_trait;
+use bytes::BytesMut;
+use tokio::io::AsyncReadExt;
+use tracing::info;
+
+use crate::config::{AuthUser, InboundConfig};
+use crate::proxy::inbound::AnyInbound;
+use crate::proxy::inbound::context::{ConnMeta, InboundContext, InboundOutcome};
+use crate::proxy::inbound::http::{self, StreamHandler};
+use crate::proxy::inbound::listener::{
+    DEFAULT_HANDSHAKE_TIMEOUT, StreamAcceptor, TcpProtocolHandler, TcpServerConfig, serve_tcp,
+};
+use crate::proxy::inbound::socks5::{self, Socks5Handler};
+use crate::proxy::outbound::AnyStream;
+use crate::utils::PrefixedReadStream;
 
 pub struct MixInbound {
     tag: String,
@@ -26,15 +28,82 @@ pub struct MixInbound {
 
 impl MixInbound {
     pub fn new(tag: String, cfg: &InboundConfig) -> anyhow::Result<Self> {
-        let addr = cfg.socket_addr()?;
-
         Ok(Self {
             tag,
             idle_timeout: cfg.idle_timeout(),
-            addr,
+            addr: cfg.socket_addr()?,
             set_system_proxy: cfg.set_system_proxy,
             users: super::proxy_users(cfg),
         })
+    }
+}
+
+struct MixProtocolHandler {
+    users: Option<Arc<[AuthUser]>>,
+}
+
+#[async_trait]
+impl TcpProtocolHandler for MixProtocolHandler {
+    async fn accept(
+        &self,
+        mut stream: AnyStream,
+        meta: ConnMeta,
+        ctx: &InboundContext,
+    ) -> anyhow::Result<InboundOutcome> {
+        let mut first = [0u8; 1];
+        if stream.read(&mut first).await? == 0 {
+            return Ok(InboundOutcome::Handled);
+        }
+        let mut prefix = BytesMut::with_capacity(1);
+        prefix.extend_from_slice(&first);
+        let stream: AnyStream = Box::new(PrefixedReadStream::new(stream, prefix));
+
+        if first[0] == 0x05 {
+            match socks5::handle_client(stream, meta.peer_addr, meta.local_addr, self.users.clone())
+                .await?
+            {
+                Some(Socks5Handler::Stream(stream, target, user)) => Ok(InboundOutcome::Tcp {
+                    stream,
+                    target,
+                    user,
+                }),
+                Some(Socks5Handler::Packet(udp_socket, client_addr, tcp_socket, user)) => {
+                    info!(
+                        "Mix (SOCKS5) UDP ASSOCIATE from {}. Routing packets...",
+                        meta.peer_addr
+                    );
+                    let router = ctx.router.clone();
+                    let idle_timeout = ctx.idle_timeout;
+                    let tag = ctx.tag.to_string();
+                    Ok(InboundOutcome::Custom(Box::pin(async move {
+                        socks5::start_udp_worker(
+                            router,
+                            udp_socket,
+                            client_addr,
+                            tcp_socket,
+                            idle_timeout,
+                            tag,
+                            user,
+                        )
+                        .await;
+                    })))
+                }
+                None => Ok(InboundOutcome::Handled),
+            }
+        } else {
+            match http::handle_client(stream, self.users.clone()).await? {
+                Some(StreamHandler {
+                    stream,
+                    target,
+                    user,
+                }) => Ok(InboundOutcome::Tcp {
+                    stream: Box::new(stream),
+                    target,
+                    user,
+                }),
+                None => Ok(InboundOutcome::Handled),
+            }
+        }
     }
 }
 
@@ -49,136 +118,21 @@ impl AnyInbound for MixInbound {
     }
 
     async fn listen(&self) -> anyhow::Result<()> {
-        let listener = create_tcp_listener(self.addr)?;
-        info!("Mix Inbound listening on {}", self.addr);
-
-        let _proxy_guard = setup_system_proxy(
-            self.set_system_proxy,
-            &self.addr.ip().to_string(),
-            self.addr.port(),
-        )?;
-
-        let tag = self.tag.clone();
-
-        loop {
-            let (socket, peer_addr) = listener.accept().await?;
-            let local_addr = socket.local_addr().ok();
-            let tag_clone = tag.clone();
-            let start_time = now();
-            let router = get_router()?;
-            let users = self.users.clone();
-            info!("Accepted proxy request from: {}", peer_addr.to_string());
-
-            let timeout_duration = self.idle_timeout();
-            tokio::spawn(async move {
-                let result: anyhow::Result<()> = async {
-                    let mut buf = [0u8; 1];
-
-                    match time::timeout(timeout_duration, socket.peek(&mut buf)).await {
-                        Ok(Ok(_)) => {}
-                        Ok(Err(e)) => return Err(e.into()),
-                        Err(_) => bail!("Mix peek timeout after {:?}", timeout_duration),
-                    }
-
-                    if buf[0] == 0x05 {
-                        let result = time::timeout(
-                            timeout_duration,
-                            socks5::handle_client(socket, peer_addr, local_addr, users),
-                        )
-                        .await
-                        .context("Mix (SOCKS5) handshake timeout")?
-                        .context("Mix (SOCKS5) error")?;
-
-                        match result {
-                            Some(Socks5Handler::Stream(stream, target, user)) => {
-                                let span = info_span!(
-                                    "tcp",
-                                    i = tag_clone,
-                                    s = peer_addr.to_string(),
-                                    d = field::Empty,
-                                    r = field::Empty,
-                                    o = field::Empty
-                                );
-                                info!(
-                                    "Mix (SOCKS5) parsed dst: {} cost {}",
-                                    target,
-                                    format_duration(start_time.elapsed())
-                                );
-
-                                router
-                                    .dispatch_stream(
-                                        Box::new(stream),
-                                        Metadata::tcp(&target, &tag_clone)
-                                            .with_source(&TargetAddr::Ip(peer_addr))
-                                            .with_user(user),
-                                    )
-                                    .instrument(span)
-                                    .await
-                                    .context("Routing stream error")?;
-                            }
-                            Some(Socks5Handler::Packet(
-                                udp_socket,
-                                client_addr,
-                                tcp_socket,
-                                user,
-                            )) => {
-                                info!(
-                                    "Mix (SOCKS5) UDP ASSOCIATE from {}. Routing packets...",
-                                    peer_addr
-                                );
-
-                                socks5::start_udp_worker(
-                                    router.clone(),
-                                    udp_socket,
-                                    client_addr,
-                                    tcp_socket,
-                                    timeout_duration,
-                                    tag_clone.clone(),
-                                    user,
-                                )
-                                .await;
-                            }
-                            None => {}
-                        }
-                    } else {
-                        let result =
-                            time::timeout(timeout_duration, http::handle_client(socket, users))
-                                .await
-                                .context("Mix (HTTP) handshake timeout")?
-                                .context("Mix (HTTP) error")?;
-
-                        if let Some(StreamHandler {
-                            stream,
-                            target,
-                            user,
-                        }) = result
-                        {
-                            info!(
-                                "Mix (HTTP) parsed dst: {} cost: {}",
-                                target,
-                                format_duration(start_time.elapsed())
-                            );
-
-                            router
-                                .dispatch_stream(
-                                    Box::new(stream),
-                                    Metadata::tcp(&target, &tag_clone)
-                                        .with_source(&TargetAddr::Ip(peer_addr))
-                                        .with_user(user),
-                                )
-                                .await
-                                .context("Routing error")?;
-                        }
-                    }
-
-                    Ok(())
-                }
-                .await;
-
-                if let Err(e) = result {
-                    error!("Mix handler error: {:#}", e);
-                }
-            });
-        }
+        let handler = Arc::new(MixProtocolHandler {
+            users: self.users.clone(),
+        });
+        serve_tcp(
+            TcpServerConfig {
+                address: self.addr,
+                tag: self.tag.clone(),
+                protocol: "mix",
+                idle_timeout: self.idle_timeout,
+                handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
+                set_system_proxy: self.set_system_proxy,
+            },
+            StreamAcceptor::plain(),
+            handler,
+        )
+        .await
     }
 }

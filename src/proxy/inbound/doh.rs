@@ -4,8 +4,8 @@
 use crate::config::InboundConfig;
 use crate::dns::dns_server_for;
 use crate::dns::ecs::{self, ClientSubnet};
-use crate::proxy::TlsConfig;
 use crate::proxy::inbound::AnyInbound;
+use crate::proxy::inbound::listener::{TlsLayer, TlsPolicy};
 use crate::utils::error::Context;
 use anyhow::{Result, bail};
 use async_trait::async_trait;
@@ -25,7 +25,6 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio_rustls::TlsAcceptor;
 use tracing::{debug, error, info, warn};
 
 pub const DNS_MESSAGE: &str = "application/dns-message";
@@ -37,7 +36,7 @@ pub struct DohInbound {
     tag: String,
     address: SocketAddr,
     idle_timeout: Duration,
-    tls: TlsConfig,
+    tls: Option<TlsLayer>,
     handler: Arc<DohHandler>,
 }
 
@@ -111,7 +110,12 @@ impl DohInbound {
         Ok(Self {
             address: cfg.socket_addr()?,
             idle_timeout: cfg.idle_timeout(),
-            tls: TlsConfig::from_inbound(cfg)?,
+            tls: TlsLayer::from_config(
+                cfg,
+                TlsPolicy::OptionalDefaultOn,
+                "DNS",
+                Some(vec![b"h2".to_vec(), b"http/1.1".to_vec()]),
+            )?,
             handler: Arc::new(DohHandler {
                 path,
                 dns: cfg.dns.clone(),
@@ -129,18 +133,6 @@ impl DohInbound {
             tag,
         })
     }
-
-    fn tls_acceptor(&self) -> Result<Option<TlsAcceptor>> {
-        if !self.tls.enable {
-            return Ok(None);
-        }
-        let mut config = crate::utils::tls::server_config(&self.tls, "DNS")?;
-        config.alpn_protocols = match &self.tls.alpns {
-            Some(alpns) => alpns.iter().map(|a| a.as_bytes().to_vec()).collect(),
-            None => vec![b"h2".to_vec(), b"http/1.1".to_vec()],
-        };
-        Ok(Some(TlsAcceptor::from(Arc::new(config))))
-    }
 }
 
 #[async_trait]
@@ -155,11 +147,11 @@ impl AnyInbound for DohInbound {
 
     async fn listen(&self) -> Result<()> {
         let listener = super::create_tcp_listener(self.address)?;
-        let acceptor = self.tls_acceptor()?;
+        let tls = self.tls.clone();
         info!(
             "DNS inbound '{}' serving {}{} on {}",
             self.tag,
-            if acceptor.is_some() { "https" } else { "http" },
+            if tls.is_some() { "https" } else { "http" },
             self.handler.path,
             self.address
         );
@@ -174,33 +166,18 @@ impl AnyInbound for DohInbound {
             };
             let _ = socket.set_nodelay(true);
             let handler = self.handler.clone();
-            let acceptor = acceptor.clone();
-            let tls = self.tls.clone();
+            let tls = tls.clone();
             let handshake_timeout = self.idle_timeout;
             tokio::spawn(async move {
-                let Some(acceptor) = acceptor else {
+                let Some(tls) = tls else {
                     serve_connection(socket, handler, peer).await;
                     return;
                 };
-                let stream =
-                    match tokio::time::timeout(handshake_timeout, acceptor.accept(socket)).await {
-                        Ok(Ok(stream)) => stream,
-                        Ok(Err(e)) => {
-                            debug!("DNS inbound TLS handshake error from {peer}: {e}");
-                            return;
-                        }
-                        Err(_) => {
-                            debug!("DNS inbound TLS handshake timeout from {peer}");
-                            return;
-                        }
-                    };
-                if let Err(e) =
-                    crate::proxy::verify_jls_connection(&tls, stream.get_ref().1.jls_state())
-                {
-                    error!("DNS inbound JLS error from {peer}: {e}");
-                    return;
+                match tokio::time::timeout(handshake_timeout, tls.accept(socket)).await {
+                    Ok(Ok(stream)) => serve_connection(stream, handler, peer).await,
+                    Ok(Err(e)) => debug!("DNS inbound TLS handshake error from {peer}: {e}"),
+                    Err(_) => debug!("DNS inbound TLS handshake timeout from {peer}"),
                 }
-                serve_connection(stream, handler, peer).await;
             });
         }
     }

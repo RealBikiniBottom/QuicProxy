@@ -402,10 +402,14 @@ pub fn credential_hash(protocol: &str, username: &str, password: &str) -> anyhow
             if username.is_empty() {
                 anyhow::bail!("vmess username cannot be empty");
             }
-            let uuid = crate::proxy::outbound::vmess::vmess_impl::parse_uuid(username);
-            Ok(crate::proxy::outbound::vmess::vmess_impl::new_id(&uuid)
-                .cmd_key
-                .to_vec())
+            let uuid = crate::proxy::vmess_proto::parse_uuid(username);
+            Ok(crate::proxy::vmess_proto::new_id(&uuid).cmd_key.to_vec())
+        }
+        "shadowsocks" => {
+            if password.is_empty() {
+                anyhow::bail!("shadowsocks password cannot be empty");
+            }
+            Ok(blake3::hash(password.as_bytes()).as_bytes().to_vec())
         }
         other => anyhow::bail!("protocol '{other}' does not support user management"),
     }
@@ -1477,6 +1481,13 @@ mod tests {
             credential_hash("vmess", "ec61d669-fc85-586b-a097-822a49b51e7e", "").unwrap()
         );
         assert!(credential_hash("vmess", "", "").is_err());
+        assert_eq!(
+            credential_hash("shadowsocks", "alice", "secret")
+                .unwrap()
+                .len(),
+            32
+        );
+        assert!(credential_hash("shadowsocks", "alice", "").is_err());
         assert!(credential_hash("socks5", "a", "b").is_err());
     }
 

@@ -1,8 +1,8 @@
 use crate::proxy::TargetAddr;
 use crate::proxy::outbound::AnyStream;
-use crate::proxy::outbound::vmess::vmess_impl::stream;
-use crate::proxy::outbound::vmess::vmess_impl::user::{self, new_alter_id_list};
-use crate::proxy::outbound::vmess::vmess_impl::{
+use crate::proxy::vmess_proto::stream;
+use crate::proxy::vmess_proto::user::{self, new_alter_id_list};
+use crate::proxy::vmess_proto::{
     SECURITY_AES_128_GCM, SECURITY_CHACHA20_POLY1305, SECURITY_NONE,
 };
 
@@ -70,7 +70,7 @@ impl Builder {
 mod tests {
     use super::*;
     use crate::proxy::TargetAddr;
-    use crate::proxy::outbound::vmess::vmess_impl::{
+    use crate::proxy::vmess_proto::{
         SECURITY_AES_128_GCM, SECURITY_CHACHA20_POLY1305, SECURITY_NONE,
     };
 

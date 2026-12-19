@@ -12,10 +12,11 @@ use tokio::sync::Mutex;
 
 use crate::config::{AuthUser, InboundConfig};
 use crate::proxy::inbound::AnyInbound;
+use crate::proxy::inbound::context::InboundContext;
+use crate::proxy::inbound::SubUri;
 use crate::proxy::observe::UserAccount;
 use crate::proxy::outbound::UdpMode;
-use crate::proxy::router::Router;
-use crate::proxy::router::{Metadata, get_router};
+use crate::proxy::router::get_router;
 use crate::proxy::shadowquic_udp::{
     ExtensionRequest, PerConnectionState, ShadowQuicUdpPacket, ShadowUdpReceiver,
     UDP_CONTEXT_ID_RECONNECT_MARGIN, gen_sunny_auth_hash, read_context_id, read_extension_request,
@@ -29,7 +30,7 @@ use crate::utils::quic_wrap::quinn_wrap::QuinnBistream;
 use crate::utils::quic_wrap::quinn_wrap::QuinnServer;
 use crate::utils::quic_wrap::quinn_wrap::ServerConfigUpdater;
 
-use tracing::{Instrument, debug, error, field, info, info_span};
+use tracing::{debug, error, info};
 
 /// Application close code sent to the peer when the connection handler exits.
 const SHADOWQUIC_CLOSE_CODE: u32 = 263;
@@ -95,13 +96,12 @@ impl ShadowQuicInbound {
         udp_mod: UdpMode,
         mut bistream: Box<QuinnBistream>,
         target: TargetAddr,
-        router: Arc<Router>,
-        inbound_tag: &str,
+        ctx: &InboundContext,
         user: Option<UserAccount>,
         per_conn: Arc<PerConnectionState>,
         conn: Arc<quinn::Connection>,
-        idle_timeout: Duration,
     ) -> anyhow::Result<()> {
+        let idle_timeout = ctx.idle_timeout;
         let recv_context_id = read_context_id(&mut bistream, idle_timeout).await?;
 
         // The server is the acceptor, so it cannot force a fresh connection the
@@ -125,7 +125,7 @@ impl ShadowQuicInbound {
         run_bistream_recv_listener(bistream.recv, receiver.clone());
 
         debug!(?udp_mod);
-        let source_addr = TargetAddr::Ip(conn.remote_address());
+        let remote_addr = conn.remote_address();
         let out_packet = Arc::new(ShadowQuicUdpPacket::new(
             matches!(udp_mod, UdpMode::OverStream),
             false,
@@ -134,16 +134,11 @@ impl ShadowQuicInbound {
             Arc::new(Mutex::new(bistream.send)),
             conn,
         ));
-        out_packet.get_send_context_id(&target).await?; // init
+        out_packet.get_send_context_id(&target).await?;
 
-        router
-            .dispatch_packet(
-                out_packet,
-                Metadata::udp(&source_addr, &target, inbound_tag).with_user(user),
-                None,
-                idle_timeout,
-            )
-            .await
+        ctx.dispatch_udp(out_packet, remote_addr, target, user, None)
+            .await;
+        Ok(())
     }
 }
 
@@ -185,8 +180,12 @@ impl AnyInbound for ShadowQuicInbound {
         let is_jls = self.tls.enable_jls;
         let users_store = self.users.clone();
         let session_timeout = self.idle_timeout();
-        let tag = self.tag.clone();
-        let router = get_router()?;
+        let ctx = InboundContext::new(
+            self.tag.clone(),
+            "shadowquic",
+            session_timeout,
+            get_router()?,
+        );
         let conns = self.conns.clone();
 
         info!("ShadowQuic inbound listening on {}", listen_addr);
@@ -197,8 +196,7 @@ impl AnyInbound for ShadowQuicInbound {
                     info!("Accepted QUIC connection from {}", conn.remote_address());
 
                     let per_conn = Arc::new(PerConnectionState::new());
-                    let router = router.clone();
-                    let tag = tag.clone();
+                    let ctx = ctx.clone();
                     let users_store = users_store.clone();
                     let conns = conns.clone();
                     let remote_addr = conn.remote_address();
@@ -283,8 +281,7 @@ impl AnyInbound for ShadowQuicInbound {
                                     services_started = true;
                                 }
 
-                                let tag = tag.clone();
-                                let router = router.clone();
+                                let ctx = ctx.clone();
                                 let per_conn = per_conn.clone();
                                 let conn = conn.clone();
                                 let user = authed_user.clone();
@@ -299,35 +296,15 @@ impl AnyInbound for ShadowQuicInbound {
 
                                         match cmd {
                                             0x01 => {
-                                                let span = info_span!(
-                                                    "tcp",
-                                                    i = %tag,
-                                                    s = %remote_addr,
-                                                    d = field::Empty,
-                                                    r = field::Empty,
-                                                    o = field::Empty
-                                                );
-                                                router
-                                                    .dispatch_stream(
-                                                        bistream,
-                                                        Metadata::tcp(&target, &tag)
-                                                            .with_source(&TargetAddr::Ip(
-                                                                remote_addr,
-                                                            ))
-                                                            .with_user(user),
-                                                    )
-                                                    .instrument(span)
-                                                    .await?;
+                                                ctx.dispatch_tcp(
+                                                    bistream,
+                                                    remote_addr,
+                                                    target,
+                                                    user,
+                                                )
+                                                .await;
                                             }
                                             0x03 | 0x04 => {
-                                                let span = info_span!(
-                                                    "udp",
-                                                    i = %tag,
-                                                    s = %remote_addr,
-                                                    d = field::Empty,
-                                                    r = field::Empty,
-                                                    o = field::Empty
-                                                );
                                                 Self::handle_udp(
                                                     if cmd == 0x03 {
                                                         UdpMode::OverDatagram
@@ -336,14 +313,11 @@ impl AnyInbound for ShadowQuicInbound {
                                                     },
                                                     bistream,
                                                     target,
-                                                    router,
-                                                    tag.as_str(),
+                                                    &ctx,
                                                     user,
                                                     per_conn,
                                                     conn,
-                                                    session_timeout,
                                                 )
-                                                .instrument(span)
                                                 .await?;
                                             }
                                             0xFF => {
@@ -474,8 +448,6 @@ impl AnyInbound for ShadowQuicInbound {
     }
 
     fn build_sub_link(&self, host: &str, user: &AuthUser, name: &str) -> Vec<String> {
-        use crate::proxy::inbound::{encode_uri_component, uri_host};
-
         if !self
             .users
             .load()
@@ -485,22 +457,16 @@ impl AnyInbound for ShadowQuicInbound {
             return Vec::new();
         }
 
-        let host = uri_host(host);
-        let mut params: Vec<String> = Vec::new();
+        let Some(mut uri) = SubUri::new("sq", host, self.port) else {
+            return Vec::new();
+        };
+        uri.credentials(&user.username, &user.password);
         if let Some(sni) = self.tls.sni.as_deref().filter(|s| !s.is_empty()) {
-            params.push(format!("sni={}", encode_uri_component(sni)));
+            uri.query("sni", sni);
         }
-        params.push("zero_rtt=true".to_string());
-
-        vec![format!(
-            "sq://{}:{}@{}:{}?{}#{}",
-            encode_uri_component(&user.username),
-            encode_uri_component(&user.password),
-            host,
-            self.port,
-            params.join("&"),
-            encode_uri_component(name),
-        )]
+        uri.query("zero_rtt", "true");
+        uri.fragment(name);
+        vec![uri.finish()]
     }
 }
 

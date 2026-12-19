@@ -4,6 +4,9 @@ pub mod observe;
 pub mod outbound;
 pub mod router;
 pub mod shadowquic_udp;
+pub mod shadowsocks_proto;
+pub mod transport;
+pub mod vmess_proto;
 
 use crate::config::{InboundConfig, OutboundConfig};
 use crate::utils::new_io_other_error;

@@ -1,9 +1,13 @@
 use crate::config::{AuthUser, InboundConfig};
 use crate::proxy::TargetAddr;
-use crate::proxy::inbound::{AnyInbound, create_tcp_listener, setup_system_proxy};
+use crate::proxy::inbound::AnyInbound;
+use crate::proxy::inbound::context::{ConnMeta, InboundContext, InboundOutcome};
+use crate::proxy::inbound::listener::{
+    DEFAULT_HANDSHAKE_TIMEOUT, StreamAcceptor, TcpProtocolHandler, TcpServerConfig, serve_tcp,
+};
 use crate::proxy::observe::UserAccount;
-use crate::proxy::router::{Metadata, get_router};
-use crate::utils::{PrefixedReadStream, format_duration, new_io_other_error, now};
+use crate::proxy::outbound::AnyStream;
+use crate::utils::{PrefixedReadStream, new_io_other_error};
 use async_trait::async_trait;
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
@@ -12,7 +16,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tracing::{Instrument, debug, error, info, info_span};
+use tracing::debug;
 
 pub struct HttpInbound {
     tag: String,
@@ -42,6 +46,29 @@ impl HttpInbound {
     }
 }
 
+struct HttpProtocolHandler {
+    users: Option<Arc<[AuthUser]>>,
+}
+
+#[async_trait]
+impl TcpProtocolHandler for HttpProtocolHandler {
+    async fn accept(
+        &self,
+        stream: AnyStream,
+        _meta: ConnMeta,
+        _ctx: &InboundContext,
+    ) -> anyhow::Result<InboundOutcome> {
+        match handle_client(stream, self.users.clone()).await? {
+            Some(handler) => Ok(InboundOutcome::Tcp {
+                stream: Box::new(handler.stream),
+                target: handler.target,
+                user: handler.user,
+            }),
+            None => Ok(InboundOutcome::Handled),
+        }
+    }
+}
+
 #[async_trait]
 impl AnyInbound for HttpInbound {
     fn protocol(&self) -> &str {
@@ -53,61 +80,22 @@ impl AnyInbound for HttpInbound {
     }
 
     async fn listen(&self) -> anyhow::Result<()> {
-        let listener = create_tcp_listener(self.addr)?;
-        info!("HTTP Inbound listening on {}", self.addr);
-
-        let _proxy_guard = setup_system_proxy(
-            self.set_system_proxy,
-            &self.addr.ip().to_string(),
-            self.addr.port(),
-        )?;
-
-        let users = self.users.clone();
-        let tag = self.tag.clone();
-
-        loop {
-            let (socket, peer_addr) = listener.accept().await?;
-            info!("Accepted request from {}", peer_addr);
-            let start_time = now();
-            let router = get_router()?;
-            let tag_clone = tag.clone();
-            let users = users.clone();
-            let span = info_span!("http", s = peer_addr.to_string(),);
-
-            tokio::spawn(
-                async move {
-                    let result = handle_client(socket, users).await;
-                    match result {
-                        Ok(Some(handler)) => {
-                            info!(
-                                "Parsed dst: {} cost: {}",
-                                handler.target,
-                                format_duration(start_time.elapsed())
-                            );
-
-                            if let Err(e) = router
-                                .dispatch_stream(
-                                    Box::new(handler.stream),
-                                    Metadata::tcp(&handler.target, &tag_clone)
-                                        .with_source(&TargetAddr::Ip(peer_addr))
-                                        .with_user(handler.user),
-                                )
-                                .await
-                            {
-                                error!("Routing error: {:#}", e);
-                            }
-                        }
-                        Ok(None) => {
-                            // Handled non-connect or failed gracefully
-                        }
-                        Err(e) => {
-                            error!("HTTP Inbound error: {}", e);
-                        }
-                    }
-                }
-                .instrument(span),
-            );
-        }
+        let handler = Arc::new(HttpProtocolHandler {
+            users: self.users.clone(),
+        });
+        serve_tcp(
+            TcpServerConfig {
+                address: self.addr,
+                tag: self.tag.clone(),
+                protocol: "http",
+                idle_timeout: self.idle_timeout,
+                handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
+                set_system_proxy: self.set_system_proxy,
+            },
+            StreamAcceptor::plain(),
+            handler,
+        )
+        .await
     }
 }
 

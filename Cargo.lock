@@ -2017,6 +2017,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "keccak"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb26cec98cce3a3d96cbb7bced3c4b16e3d13f27ec56dbd62cbc8f39cfb9d653"
+dependencies = [
+ "cpufeatures 0.2.17",
+]
+
+[[package]]
 name = "kqueue"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2897,6 +2906,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.23.1",
+ "blake3",
  "block2",
  "bytes",
  "bytesize",
@@ -2944,6 +2954,7 @@ dependencies = [
  "serde_json5",
  "serde_path_to_error",
  "sha2",
+ "sha3",
  "shadowsocks",
  "simple-dns",
  "smallvec",
@@ -2961,6 +2972,7 @@ dependencies = [
  "tracing-error",
  "tracing-subscriber",
  "tun-rs",
+ "url",
  "uuid",
  "webpki-roots 0.26.11",
  "windows 0.62.2",
@@ -3585,6 +3597,16 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "digest 0.10.7",
+]
+
+[[package]]
+name = "sha3"
+version = "0.10.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77fd7028345d415a4034cf8777cd4f8ab1851274233b45f84e3d955502d93874"
+dependencies = [
+ "digest 0.10.7",
+ "keccak",
 ]
 
 [[package]]

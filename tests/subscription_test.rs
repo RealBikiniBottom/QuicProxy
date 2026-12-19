@@ -83,7 +83,13 @@ impl Core {
     }
 }
 
-fn write_config(api_port: u16, inbound_port: u16, db_path: &Path) -> PathBuf {
+fn write_config(
+    api_port: u16,
+    inbound_port: u16,
+    vmess_port: u16,
+    ss_port: u16,
+    db_path: &Path,
+) -> PathBuf {
     let config = json!({
         "users": [{ "username": USERNAME, "password": PASSWORD }],
         "inbounds": {
@@ -94,6 +100,19 @@ fn write_config(api_port: u16, inbound_port: u16, db_path: &Path) -> PathBuf {
                 "username": USERNAME,
                 "password": PASSWORD,
                 "tls": { "enable": true, "sni": "cdn.example.com" }
+            },
+            "vmess_in": {
+                "type": "vmess",
+                "address": "127.0.0.1",
+                "port": vmess_port,
+                "transport": { "type": "ws", "path": "/vm" }
+            },
+            "ss_in": {
+                "type": "shadowsocks",
+                "address": "127.0.0.1",
+                "port": ss_port,
+                "method": "aes-256-gcm",
+                "password": "ss-shared-password"
             }
         },
         "outbounds": {
@@ -138,7 +157,9 @@ async fn subscription_and_qr_endpoints() {
 
     let api_port = free_port().await;
     let inbound_port = free_port().await;
-    let config_path = write_config(api_port, inbound_port, &db_path);
+    let vmess_port = free_port().await;
+    let ss_port = free_port().await;
+    let config_path = write_config(api_port, inbound_port, vmess_port, ss_port, &db_path);
 
     let core = start_core(&config_path, api_port).await;
     let client = core.client();
@@ -167,26 +188,19 @@ async fn subscription_and_qr_endpoints() {
     );
     let body = response.text().await.expect("sub body");
     let lines: Vec<&str> = body.lines().collect();
-    assert_eq!(
-        lines.first().copied(),
-        Some(
-            format!(
-                "trojan://{PASSWORD}@[2001:db8::1]:{inbound_port}?sni=cdn.example.com&type=tcp&insecure=true#TestNode-trojan-IPv6"
-            )
-            .as_str()
-        ),
-        "IPv6 node should lead the subscription body: {body}"
+    assert_eq!(lines.len(), 6, "expected 3 inbounds x 2 families: {body}");
+    let trojan_v6 = format!(
+        "trojan://{PASSWORD}@[2001:db8::1]:{inbound_port}?sni=cdn.example.com&type=tcp&insecure=true#TestNode-trojan-IPv6"
     );
-    assert_eq!(
-        lines.get(1).copied(),
-        Some(
-            format!(
-                "trojan://{PASSWORD}@203.0.113.7:{inbound_port}?sni=cdn.example.com&type=tcp&insecure=true#TestNode-trojan-IPv4"
-            )
-            .as_str()
-        ),
-        "IPv4 node should follow: {body}"
+    let trojan_v4 = format!(
+        "trojan://{PASSWORD}@203.0.113.7:{inbound_port}?sni=cdn.example.com&type=tcp&insecure=true#TestNode-trojan-IPv4"
     );
+    assert!(lines[0].starts_with("ss://") && lines[0].contains("[2001:db8::1]"), "{body}");
+    assert_eq!(lines[1], trojan_v6, "IPv6 trojan link mismatch: {body}");
+    assert!(lines[2].starts_with("vmess://"), "{body}");
+    assert!(lines[3].starts_with("ss://") && lines[3].contains("203.0.113.7"), "{body}");
+    assert_eq!(lines[4], trojan_v4, "IPv4 trojan link mismatch: {body}");
+    assert!(lines[5].starts_with("vmess://"), "{body}");
     assert!(
         body.contains("sni=cdn.example.com"),
         "subscription should carry the inbound SNI: {body}"

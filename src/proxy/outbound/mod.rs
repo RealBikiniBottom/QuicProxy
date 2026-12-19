@@ -10,7 +10,6 @@ pub mod shadowquic;
 pub mod shadowsocks;
 pub mod socks5;
 pub mod speedtest;
-pub mod transport;
 pub mod trojan;
 pub mod vmess;
 
