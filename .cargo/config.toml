@@ -12,3 +12,8 @@ ar = "i686-w64-mingw32-ar"
 [env]
 CFLAGS_aarch64_apple_darwin = { value = "-fno-common", force = false }
 CFLAGS_x86_64_apple_darwin = { value = "-fno-common", force = false }
+
+# jemalloc's 64-bit ffs builtin emits __ffsdi2 on 32-bit ARM, which musl's
+# compiler_builtins does not export; link libgcc at the end of the link line.
+[target.armv7-unknown-linux-musleabihf]
+rustflags = ["-C", "link-arg=-lgcc"]
