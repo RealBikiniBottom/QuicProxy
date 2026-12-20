@@ -37,29 +37,23 @@ run_client: build
 run_web_manager: build
 	./target/release/quicproxy --manage --port 8081 --web-dir ./src/premium/quicproxy_flutter/build/web
 
-# Enable the mimalloc feature for build / build-ios / build-macos / build-xcframework / build-android when USE_MIMALLOC=1
-USE_MIMALLOC ?= 0
-MIMALLOC_FEATURE := $(if $(filter 1,$(USE_MIMALLOC)),mimalloc,)
-
-CARGO_FLAGS = --release $(if $(MIMALLOC_FEATURE),--features $(MIMALLOC_FEATURE),)
-
 build:
-	cargo build $(CARGO_FLAGS)
+	cargo build --release
 
 debug_build:
 	cargo build
 
 build-linux-cross:
-	DOCKER_DEFAULT_PLATFORM=linux/amd64 cross build --release --target x86_64-unknown-linux-musl --features mimalloc
+	DOCKER_DEFAULT_PLATFORM=linux/amd64 cross build --release --target x86_64-unknown-linux-musl
 
 build-linux-aarch64-cross:
-	DOCKER_DEFAULT_PLATFORM=linux/amd64 cross build --release --target aarch64-unknown-linux-musl --features mimalloc
+	DOCKER_DEFAULT_PLATFORM=linux/amd64 cross build --release --target aarch64-unknown-linux-musl
 
 build-linux-armv7-cross:
-	DOCKER_DEFAULT_PLATFORM=linux/amd64 cross build --release --target armv7-unknown-linux-musleabihf --features mimalloc
+	DOCKER_DEFAULT_PLATFORM=linux/amd64 cross build --release --target armv7-unknown-linux-musleabihf
 
 build-windows-cross:
-	DOCKER_DEFAULT_PLATFORM=linux/amd64 cross build --release --target x86_64-pc-windows-gnu --features mimalloc
+	DOCKER_DEFAULT_PLATFORM=linux/amd64 cross build --release --target x86_64-pc-windows-gnu
 
 deploy: build-linux-all
 	bash ./src/premium/test/deploy_test.sh
@@ -70,7 +64,7 @@ clean:
 build-android:
 	# cargo install cargo-ndk
 	rustup target add aarch64-linux-android armv7-linux-androideabi
-	cargo ndk -t arm64-v8a -t armeabi-v7a -o ./src/premium/quicproxy_flutter/android/app/src/main/jniLibs build --release --features "jni,premium $(MIMALLOC_FEATURE)" --lib
+	cargo ndk -t arm64-v8a -t armeabi-v7a -o ./src/premium/quicproxy_flutter/android/app/src/main/jniLibs build --release --features "jni,premium" --lib
 
 # ── Flutter Android 打包（需先执行 build-android 准备好 Rust core） ──
 FLUTTER_DIR = ./src/premium/quicproxy_flutter
@@ -135,11 +129,11 @@ _cargo-update:
 build-ios-libs: _cargo-update
 	rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
 	IPHONEOS_DEPLOYMENT_TARGET=14.0 \
-	cargo build --release --target aarch64-apple-ios --features "premium $(MIMALLOC_FEATURE)" --lib
+	cargo build --release --target aarch64-apple-ios --features "premium" --lib
 	IPHONEOS_DEPLOYMENT_TARGET=14.0 \
-	cargo build --release --target aarch64-apple-ios-sim --features "premium $(MIMALLOC_FEATURE)" --lib
+	cargo build --release --target aarch64-apple-ios-sim --features "premium" --lib
 	IPHONEOS_DEPLOYMENT_TARGET=14.0 \
-	cargo build --release --target x86_64-apple-ios --features "premium $(MIMALLOC_FEATURE)" --lib
+	cargo build --release --target x86_64-apple-ios --features "premium" --lib
 	mkdir -p target/ios-simulator-fat
 	lipo -create \
 		target/aarch64-apple-ios-sim/release/libquicproxy.a \
@@ -149,9 +143,9 @@ build-ios-libs: _cargo-update
 build-macos-libs: _cargo-update
 	rustup target add aarch64-apple-darwin x86_64-apple-darwin
 	MACOSX_DEPLOYMENT_TARGET=11.0 \
-	cargo build --release --target aarch64-apple-darwin --features "apple-network-extension $(MIMALLOC_FEATURE)" --lib
+	cargo build --release --target aarch64-apple-darwin --features "apple-network-extension" --lib
 	MACOSX_DEPLOYMENT_TARGET=11.0 \
-	cargo build --release --target x86_64-apple-darwin --features "apple-network-extension $(MIMALLOC_FEATURE)" --lib
+	cargo build --release --target x86_64-apple-darwin --features "apple-network-extension" --lib
 	mkdir -p target/macos-universal
 	lipo -create \
 		target/aarch64-apple-darwin/release/libquicproxy.a \

@@ -1,0 +1,3 @@
+# ARM64 Linux hosts may use 4K, 16K (RPi 5/Asahi), or 64K (Ampere) pages; LG_PAGE=16 works on all of them.
+[target.aarch64-unknown-linux-musl.env]
+passthrough = ["JEMALLOC_SYS_WITH_LG_PAGE=16"]
