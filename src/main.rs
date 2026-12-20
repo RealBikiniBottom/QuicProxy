@@ -277,7 +277,11 @@ async fn run_manage(args: Args) -> Result<()> {
     let persist_path = cfg.work_dir.join(&cfg.persist_file);
     let persist_path_display = persist_path.display().to_string();
     let persist_store = PersistStore::new(Some(persist_path));
-    let core_manager = CoreManager::new(cfg.core_path.clone(), cfg.work_dir.clone());
+    let core_manager = CoreManager::new_with_store(
+        cfg.core_path.clone(),
+        cfg.work_dir.clone(),
+        Some(persist_store.clone()),
+    );
 
     let core_path_display = core_manager.status().core_path;
     let work_dir_display = core_manager.status().work_dir;
@@ -335,7 +339,13 @@ async fn run_manage(args: Args) -> Result<()> {
         info!("web_dir: {}", dir.display());
     }
 
-    axum::serve(listener, app).await?;
+    core_manager.restore_if_needed().await;
+
+    let serve_result = axum::serve(listener, app)
+        .with_graceful_shutdown(wait_for_exit_signal())
+        .await;
+    core_manager.shutdown().await;
+    serve_result?;
     Ok(())
 }
 

@@ -96,7 +96,7 @@ qrcode = { version = "0.14", default-features = false }
 rustls = { git = "https://github.com/spongebob888/rustls-jls", branch = "jls-main" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-tikv-jemallocator = { version = "0.8", optional = true, features = ["disable_initial_exec_tls"] }
+tikv-jemallocator = { version = "0", optional = true, features = ["disable_initial_exec_tls"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 tracing-android = "0"

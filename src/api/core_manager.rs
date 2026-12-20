@@ -3,36 +3,35 @@ use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, RwLock};
 use tracing::{error, info, warn};
 
+use super::persist_store::PersistStore;
+
 const STARTUP_CHECK_STEPS: usize = 6;
 const STARTUP_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(150);
+const RESTORE_RETRY_ATTEMPTS: usize = 3;
+const RESTORE_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// 核心进程管理器
-///
-/// 前端通过 API 下发 core 配置 JSON，管理器写入文件后启动 quicproxy 核心进程。
-/// 配置和 core 路径均可在运行时通过 API 动态设置，持久化到 store 中。
+pub const PERSIST_KEY_CORE_AUTO_START: &str = "core_auto_start";
+pub const PERSIST_KEY_CORE_IS_NEED_ELEVATE: &str = "core_is_need_elevate";
+
 #[derive(Clone)]
 pub struct CoreManager {
     inner: Arc<CoreManagerInner>,
 }
 
 struct CoreManagerInner {
-    /// 当前运行的子进程
     process: RwLock<Option<Child>>,
-    /// quicproxy 二进制路径（可运行时修改）
     core_path: RwLock<String>,
-    /// 工作目录（core 在该目录下运行，config/data 放在这里）
     work_dir: PathBuf,
-    /// 当前 core 配置 JSON（前端通过 API 下发）
     config_json: RwLock<Option<String>>,
-    /// 从 config_json 中解析出的 api_port
     config_api_port: RwLock<u16>,
-    /// 当前 core API 的认证密码（来自配置）
     config_api_password: RwLock<String>,
-    /// 滚动日志
+    persist_store: Option<PersistStore>,
+    shutting_down: AtomicBool,
     logs: Mutex<VecDeque<CoreLogEntry>>,
     max_log_lines: usize,
 }
@@ -66,7 +65,14 @@ pub struct StartCoreRequest {
 
 impl CoreManager {
     pub fn new(core_path: String, work_dir: PathBuf) -> Self {
-        // 确保工作目录存在
+        Self::new_with_store(core_path, work_dir, None)
+    }
+
+    pub fn new_with_store(
+        core_path: String,
+        work_dir: PathBuf,
+        persist_store: Option<PersistStore>,
+    ) -> Self {
         let _ = std::fs::create_dir_all(&work_dir);
 
         Self {
@@ -77,30 +83,141 @@ impl CoreManager {
                 config_json: RwLock::new(None),
                 config_api_port: RwLock::new(1235),
                 config_api_password: RwLock::new(String::new()),
+                persist_store,
+                shutting_down: AtomicBool::new(false),
                 logs: Mutex::new(VecDeque::new()),
                 max_log_lines: 500,
             }),
         }
     }
 
-    /// 设置 core 二进制路径
+    fn parse_bool_flag(value: Option<String>) -> bool {
+        matches!(value.as_deref(), Some("true" | "1"))
+    }
+
+    fn should_auto_start(&self) -> bool {
+        let Some(ref store) = self.inner.persist_store else {
+            return false;
+        };
+        Self::parse_bool_flag(store.get(PERSIST_KEY_CORE_AUTO_START))
+    }
+
+    fn persisted_is_need_elevate(&self) -> bool {
+        let Some(ref store) = self.inner.persist_store else {
+            return false;
+        };
+        Self::parse_bool_flag(store.get(PERSIST_KEY_CORE_IS_NEED_ELEVATE))
+    }
+
+    fn set_auto_start_state(&self, should_run: bool, is_need_elevate: Option<bool>) {
+        let Some(ref store) = self.inner.persist_store else {
+            return;
+        };
+        store.set_and_flush(
+            PERSIST_KEY_CORE_AUTO_START.to_string(),
+            if should_run { "true" } else { "false" }.to_string(),
+        );
+        if let Some(elevate) = is_need_elevate {
+            store.set_and_flush(
+                PERSIST_KEY_CORE_IS_NEED_ELEVATE.to_string(),
+                if elevate { "true" } else { "false" }.to_string(),
+            );
+        }
+    }
+
+    async fn load_config_from_disk(&self) -> bool {
+        let path = self.config_file_path();
+        if !path.exists() {
+            return false;
+        }
+        match std::fs::read_to_string(&path) {
+            Ok(raw) => match self.set_config(raw).await {
+                Ok(()) => {
+                    info!("Loaded existing core config from {}", path.display());
+                    true
+                }
+                Err(e) => {
+                    warn!("Failed to parse existing core config {}: {}", path.display(), e);
+                    false
+                }
+            },
+            Err(e) => {
+                warn!("Failed to read existing core config {}: {}", path.display(), e);
+                false
+            }
+        }
+    }
+
+    /// Reloads `config.json` into memory and auto-starts core when `core_auto_start` is true.
+    pub async fn restore_if_needed(&self) {
+        let has_config = self.load_config_from_disk().await;
+        if !self.should_auto_start() {
+            return;
+        }
+        if !has_config {
+            warn!("core_auto_start is enabled, but no valid config.json was found; skipping auto-start");
+            return;
+        }
+
+        let request = StartCoreRequest {
+            is_need_elevate: self.persisted_is_need_elevate(),
+        };
+        match self.start(request).await {
+            Ok(()) => {
+                info!("Auto-started core from persisted state");
+            }
+            Err(e) => {
+                warn!("Initial core auto-start failed ({}), scheduling retries", e);
+                let manager = self.clone();
+                tokio::spawn(async move {
+                    for attempt in 1..=RESTORE_RETRY_ATTEMPTS {
+                        tokio::time::sleep(RESTORE_RETRY_INTERVAL).await;
+                        if manager.inner.shutting_down.load(Ordering::SeqCst)
+                            || !manager.should_auto_start()
+                            || manager.is_running()
+                        {
+                            return;
+                        }
+                        let req = StartCoreRequest {
+                            is_need_elevate: manager.persisted_is_need_elevate(),
+                        };
+                        match manager.start(req).await {
+                            Ok(()) => {
+                                info!("Auto-started core on retry {}/{}", attempt, RESTORE_RETRY_ATTEMPTS);
+                                return;
+                            }
+                            Err(err) => {
+                                if attempt == RESTORE_RETRY_ATTEMPTS {
+                                    error!(
+                                        "Core auto-start failed after {} retries: {}",
+                                        RESTORE_RETRY_ATTEMPTS, err
+                                    );
+                                } else {
+                                    warn!(
+                                        "Core auto-start retry {}/{} failed: {}",
+                                        attempt, RESTORE_RETRY_ATTEMPTS, err
+                                    );
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    }
+
     pub async fn set_core_path(&self, path: String) {
         *self.inner.core_path.write().await = path;
     }
 
-    /// 获取 core 配置文件路径
     pub fn config_file_path(&self) -> PathBuf {
         self.inner.work_dir.join("config.json")
     }
 
-    /// 设置 core 配置 JSON（前端通过 API 下发）
-    /// 同时解析其中的 api.port 用于后续 /quit 信号
     pub async fn set_config(&self, json: String) -> anyhow::Result<()> {
-        // 验证是有效 JSON
         let parsed: serde_json::Value = serde_json::from_str(&json)
             .map_err(|e| anyhow::anyhow!("Invalid config JSON: {}", e))?;
 
-        // 提取 api.port
         if let Some(port) = parsed["api"]["port"].as_u64() {
             *self.inner.config_api_port.write().await = port as u16;
             info!("Config api.port detected: {}", port);
@@ -113,13 +230,9 @@ impl CoreManager {
         Ok(())
     }
 
-    /// 启动 core 进程
-    /// 1. 将当前 config_json 写入 config 文件
-    /// 2. 启动 core 二进制
     pub async fn start(&self, request: StartCoreRequest) -> anyhow::Result<()> {
-        // 先停止正在运行的
         if self.is_running() {
-            self.stop().await?;
+            self.stop_process().await?;
         }
 
         let config_json = self
@@ -133,12 +246,10 @@ impl CoreManager {
         let config_path = self.config_file_path();
         let core_path = self.inner.core_path.read().await.clone();
 
-        // 写入配置文件
         info!("Writing core config to {}", config_path.display());
         std::fs::write(&config_path, &config_json)
             .map_err(|e| anyhow::anyhow!("Failed to write config file: {}", e))?;
 
-        // 启动核心
         info!(
             "Starting core: {} -c {} --work-dir {} elevate={}",
             core_path,
@@ -167,7 +278,6 @@ impl CoreManager {
         let pid = child.id();
         info!("Core started with PID: {:?}", pid);
 
-        // 收集 stdout
         if let Some(stdout) = child.stdout.take() {
             let cm = self.clone();
             tokio::spawn(async move {
@@ -181,7 +291,6 @@ impl CoreManager {
             });
         }
 
-        // 收集 stderr
         if let Some(stderr) = child.stderr.take() {
             let cm = self.clone();
             tokio::spawn(async move {
@@ -195,16 +304,13 @@ impl CoreManager {
             });
         }
 
-        // core 配置错误、端口被占用等情况会让进程立刻退出。稍等片刻再确认，
-        // 避免向前端报告“已启动”而实际进程已经不在了。
+        // Probe briefly so immediate config/bind failures are surfaced instead of reporting started.
         for _ in 0..STARTUP_CHECK_STEPS {
             tokio::time::sleep(STARTUP_CHECK_INTERVAL).await;
             match child.try_wait() {
-                // 以 --elevate 启动时，父进程拉起提权后的 core 后会以 0 正常退出，
-                // 这种情况不算启动失败。
+                // With --elevate the launcher exits 0 after spawning the elevated core.
                 Ok(Some(status)) if status.success() => break,
                 Ok(Some(status)) => {
-                    // 给日志收集任务一点时间读完最后几行输出
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                     let tail = self.recent_log_text(5).await;
                     let message = if tail.is_empty() {
@@ -224,10 +330,10 @@ impl CoreManager {
         }
 
         *self.inner.process.write().await = Some(child);
+        self.set_auto_start_state(true, Some(request.is_need_elevate));
         Ok(())
     }
 
-    /// core API 的本地端口与密码（来自最近一次下发的配置），供管理端转发请求
     pub async fn api_endpoint(&self) -> (u16, String) {
         (
             *self.inner.config_api_port.read().await,
@@ -246,13 +352,12 @@ impl CoreManager {
             .join(" | ")
     }
 
-    /// 异常退出（崩溃、配置错误等）的进程不再算作运行中
     fn reap_exited(&self) {
         let Ok(mut guard) = self.inner.process.try_write() else {
             return;
         };
         let exited = match guard.as_mut() {
-            // 正常退出（如 --elevate 交给提权进程）保持原有语义，只回收异常退出的进程
+            // Keep clean exits (e.g. --elevate launcher handing off) treated as running.
             Some(child) => matches!(child.try_wait(), Ok(Some(status)) if !status.success()),
             None => false,
         };
@@ -262,8 +367,21 @@ impl CoreManager {
         }
     }
 
-    /// 停止 core 进程
+    /// Stops the core process and clears `core_auto_start` so it does not auto-start on restart.
     pub async fn stop(&self) -> anyhow::Result<()> {
+        self.set_auto_start_state(false, None);
+        self.stop_process().await
+    }
+
+    /// Stops the core process during manager shutdown without changing persisted `core_auto_start`.
+    pub async fn shutdown(&self) {
+        self.inner.shutting_down.store(true, Ordering::SeqCst);
+        if let Err(e) = self.stop_process().await {
+            warn!("Failed to stop core during shutdown: {}", e);
+        }
+    }
+
+    async fn stop_process(&self) -> anyhow::Result<()> {
         let mut proc_guard = self.inner.process.write().await;
         let Some(mut child) = proc_guard.take() else {
             info!("Core process not running, skip stop");
@@ -285,7 +403,6 @@ impl CoreManager {
         let api_port = *self.inner.config_api_port.read().await;
         let api_password = self.inner.config_api_password.read().await.clone();
 
-        // 优先通过 API 优雅退出
         let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(std::time::Duration::from_secs(5))
@@ -331,9 +448,8 @@ impl CoreManager {
         Ok(())
     }
 
-    /// 重启 core（应用新配置）
     pub async fn restart(&self, request: StartCoreRequest) -> anyhow::Result<()> {
-        self.stop().await?;
+        self.stop_process().await?;
         self.start(request).await
     }
 
@@ -389,8 +505,6 @@ impl CoreManager {
         logs.iter().skip(skip).cloned().collect()
     }
 
-    /// 按字节位置增量读取 core 日志文件。
-    /// Web 端用此方法复用桌面端 `readLog` 的文件读取语义。
     pub async fn read_log(&self, position: u64) -> std::io::Result<CoreLogContent> {
         let log_path = self.log_file_path().await;
         tokio::task::spawn_blocking(move || read_log_from(&log_path, position))
@@ -398,7 +512,6 @@ impl CoreManager {
             .map_err(std::io::Error::other)?
     }
 
-    /// 清空 core 日志文件和 manage 模式的内存日志。
     pub async fn clear_logs(&self) -> std::io::Result<()> {
         let log_path = self.log_file_path().await;
         tokio::task::spawn_blocking(move || truncate_log_file(&log_path))
@@ -524,13 +637,155 @@ mod tests {
         let result = manager.read_log(0).await.unwrap();
         assert_eq!(result.content, "after clear\n");
     }
-}
 
-// ─── API 请求类型 ───
+    #[tokio::test]
+    async fn restore_does_not_start_when_flag_absent_or_false() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let persist_path = temp_dir.path().join("persist.json");
+        let config_path = temp_dir.path().join("config.json");
+        std::fs::write(
+            &config_path,
+            r#"{"api":{"port":19999,"password":"pw"}}"#,
+        )
+        .unwrap();
+
+        let store = PersistStore::new(Some(persist_path.clone()));
+        let manager = CoreManager::new_with_store(
+            "/nonexistent/quicproxy".into(),
+            temp_dir.path().to_path_buf(),
+            Some(store.clone()),
+        );
+        manager.restore_if_needed().await;
+        assert!(!manager.status().running);
+        assert_eq!(manager.api_endpoint().await, (19999, "pw".to_string()));
+
+        store.set_and_flush(PERSIST_KEY_CORE_AUTO_START.into(), "false".into());
+        let manager2 = CoreManager::new_with_store(
+            "/nonexistent/quicproxy".into(),
+            temp_dir.path().to_path_buf(),
+            Some(PersistStore::new(Some(persist_path))),
+        );
+        manager2.restore_if_needed().await;
+        assert!(!manager2.status().running);
+    }
+
+    #[tokio::test]
+    async fn restore_skips_cleanly_when_config_missing_or_invalid() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let persist_path = temp_dir.path().join("persist.json");
+        let store = PersistStore::new(Some(persist_path.clone()));
+        store.set_and_flush(PERSIST_KEY_CORE_AUTO_START.into(), "true".into());
+
+        let manager = CoreManager::new_with_store(
+            "/nonexistent/quicproxy".into(),
+            temp_dir.path().to_path_buf(),
+            Some(store.clone()),
+        );
+        manager.restore_if_needed().await;
+        assert!(!manager.status().running);
+
+        std::fs::write(temp_dir.path().join("config.json"), "{invalid json").unwrap();
+        manager.restore_if_needed().await;
+        assert!(!manager.status().running);
+    }
+
+    #[tokio::test]
+    async fn stop_sets_auto_start_false_even_when_not_running() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let persist_path = temp_dir.path().join("persist.json");
+        let store = PersistStore::new(Some(persist_path.clone()));
+        store.set_and_flush(PERSIST_KEY_CORE_AUTO_START.into(), "true".into());
+
+        let manager = CoreManager::new_with_store(
+            "/nonexistent/quicproxy".into(),
+            temp_dir.path().to_path_buf(),
+            Some(store),
+        );
+        manager.stop().await.unwrap();
+
+        let reloaded = PersistStore::new(Some(persist_path));
+        assert_eq!(
+            reloaded.get(PERSIST_KEY_CORE_AUTO_START).as_deref(),
+            Some("false")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn start_shutdown_restore_stop_lifecycle() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let fake_core = temp_dir.path().join("fake_core.sh");
+        std::fs::write(&fake_core, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        let mut perms = std::fs::metadata(&fake_core).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_core, perms).unwrap();
+
+        let persist_path = temp_dir.path().join("persist.json");
+        let core_path = fake_core.to_string_lossy().into_owned();
+        let config_json = r#"{"api":{"port":0,"password":"secret"}}"#.to_string();
+
+        let manager = CoreManager::new_with_store(
+            core_path.clone(),
+            temp_dir.path().to_path_buf(),
+            Some(PersistStore::new(Some(persist_path.clone()))),
+        );
+        manager.set_config(config_json).await.unwrap();
+        manager
+            .start(StartCoreRequest {
+                is_need_elevate: false,
+            })
+            .await
+            .unwrap();
+        assert!(manager.status().running);
+
+        let after_start = PersistStore::new(Some(persist_path.clone()));
+        assert_eq!(
+            after_start.get(PERSIST_KEY_CORE_AUTO_START).as_deref(),
+            Some("true")
+        );
+        assert_eq!(
+            after_start.get(PERSIST_KEY_CORE_IS_NEED_ELEVATE).as_deref(),
+            Some("false")
+        );
+
+        manager.shutdown().await;
+        assert!(!manager.status().running);
+        let after_shutdown = PersistStore::new(Some(persist_path.clone()));
+        assert_eq!(
+            after_shutdown.get(PERSIST_KEY_CORE_AUTO_START).as_deref(),
+            Some("true")
+        );
+
+        let restarted = CoreManager::new_with_store(
+            core_path.clone(),
+            temp_dir.path().to_path_buf(),
+            Some(PersistStore::new(Some(persist_path.clone()))),
+        );
+        restarted.restore_if_needed().await;
+        assert!(restarted.status().running);
+
+        restarted.stop().await.unwrap();
+        assert!(!restarted.status().running);
+        let after_stop = PersistStore::new(Some(persist_path.clone()));
+        assert_eq!(
+            after_stop.get(PERSIST_KEY_CORE_AUTO_START).as_deref(),
+            Some("false")
+        );
+
+        let restarted_after_stop = CoreManager::new_with_store(
+            core_path,
+            temp_dir.path().to_path_buf(),
+            Some(PersistStore::new(Some(persist_path))),
+        );
+        restarted_after_stop.restore_if_needed().await;
+        assert!(!restarted_after_stop.status().running);
+    }
+}
 
 #[derive(Deserialize)]
 pub struct SetConfigRequest {
-    /// core 配置 JSON 字符串（CoreConfig.build() 的输出）
     pub config: String,
 }
 
