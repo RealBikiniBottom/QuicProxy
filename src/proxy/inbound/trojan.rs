@@ -10,7 +10,8 @@ use crate::proxy::observe::UserAccount;
 use crate::proxy::outbound::trojan::UdpPacketReader;
 use crate::proxy::outbound::{AnyPacket, AnyStream, PacketInfo};
 use crate::proxy::{SourceAddr, TargetAddr};
-use crate::utils::new_io_other_error;
+use crate::utils::error::Context;
+use anyhow::{Result, bail};
 use async_trait::async_trait;
 use bytes::Bytes;
 use std::net::SocketAddr;
@@ -213,7 +214,7 @@ impl AnyInbound for TrojanInbound {
 async fn handle_client<S>(
     mut stream: S,
     users: &PasswordUsers,
-) -> std::io::Result<Option<(TrojanHandler<S>, Option<UserAccount>)>>
+) -> Result<Option<(TrojanHandler<S>, Option<UserAccount>)>>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
@@ -224,34 +225,30 @@ where
     let hash = &buf[0..56];
     let crlf = &buf[56..58];
     if crlf != b"\r\n" {
-        return Err(new_io_other_error(format!(
+        bail!(
             "Invalid Trojan request: missing CRLF after password, got {:?}",
             crlf
-        )));
+        );
     }
 
     let received_hash = hash.to_ascii_lowercase();
     let account = users
         .authenticate(&received_hash)
-        .ok_or_else(|| new_io_other_error("Invalid Trojan password"))?
+        .context("Invalid Trojan password")?
         .account();
 
     let cmd = stream.read_u8().await?;
-    let target_addr = TargetAddr::read_from(&mut stream)
-        .await
-        .map_err(|e| new_io_other_error(format!("{e}")))?;
+    let target_addr = TargetAddr::read_from(&mut stream).await?;
 
     let mut crlf = [0u8; 2];
     stream.read_exact(&mut crlf).await?;
     if &crlf != b"\r\n" {
-        return Err(new_io_other_error(
-            "Invalid Trojan request: missing CRLF after request",
-        ));
+        bail!("Invalid Trojan request: missing CRLF after request");
     }
 
     match cmd {
         1 => Ok(Some((TrojanHandler::Stream(stream, target_addr), account))),
         3 => Ok(Some((TrojanHandler::Udp(stream, target_addr), account))),
-        _ => Err(new_io_other_error(format!("Unsupported CMD: {}", cmd))),
+        _ => bail!("Unsupported CMD: {}", cmd),
     }
 }

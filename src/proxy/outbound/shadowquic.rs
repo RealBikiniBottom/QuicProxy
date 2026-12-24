@@ -33,7 +33,7 @@ use crate::proxy::outbound::{
 use crate::proxy::{TargetAddr, TlsConfig};
 
 use crate::utils::socket::socket_helpers::new_udp_socket;
-use crate::utils::{format_duration, new_io_other_error};
+use crate::utils::format_duration;
 
 use super::AnyPacket;
 
@@ -451,18 +451,13 @@ impl ShadowQuicOutbound {
 
         let conn = tokio::time::timeout(self.connect_timeout, client.connect(remote_addr))
             .await
-            .map_err(|_| {
-                new_io_other_error(format!(
+            .with_context(|| {
+                format!(
                     "ShadowQuic connect timeout after {:?} to {}",
                     self.connect_timeout, remote_addr
-                ))
+                )
             })?
-            .map_err(|e| {
-                new_io_other_error(format!(
-                    "ShadowQuic connect failed to {}: {:?}",
-                    remote_addr, e
-                ))
-            })?;
+            .with_context(|| format!("ShadowQuic connect failed to {}", remote_addr))?;
 
         let zero_rtt_auth = match self.auth_hash {
             Some(auth_hash) => self.send_auth(&conn, auth_hash).await?,
@@ -510,12 +505,12 @@ impl ShadowQuicOutbound {
     ) -> anyhow::Result<Option<quinn::SendStream>> {
         let (mut send, recv) = tokio::time::timeout(self.connect_timeout, conn.open_bi())
             .await
-            .map_err(|_| {
-                new_io_other_error(format!(
+            .with_context(|| {
+                format!(
                     "[{}] open auth bistream timed out after {:?}",
                     self.tag(),
                     self.connect_timeout
-                ))
+                )
             })?
             .with_context(|| format!("[{}] failed to open auth bistream", self.tag()))?;
 

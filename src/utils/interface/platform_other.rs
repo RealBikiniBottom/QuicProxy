@@ -1,6 +1,5 @@
 use super::InterfaceInfo;
-use crate::utils::new_io_other_error;
-use std::io;
+use anyhow::{Result, bail};
 use std::net::IpAddr;
 
 pub(super) struct ListContext;
@@ -21,10 +20,10 @@ pub(super) fn enhance_interface(
 ) {
 }
 
-pub(super) fn set_dns(_iface: &InterfaceInfo, _dns: &[IpAddr]) -> io::Result<()> {
-    Err(new_io_other_error("Platform not supported"))
+pub(super) fn set_dns(_iface: &InterfaceInfo, _dns: &[IpAddr]) -> Result<()> {
+    bail!("Platform not supported")
 }
 
-pub(super) fn restore_dns(_iface: &InterfaceInfo) -> io::Result<()> {
-    Err(new_io_other_error("Platform not supported"))
+pub(super) fn restore_dns(_iface: &InterfaceInfo) -> Result<()> {
+    bail!("Platform not supported")
 }

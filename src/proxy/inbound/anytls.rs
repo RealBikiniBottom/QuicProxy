@@ -8,8 +8,7 @@ use crate::proxy::anytls_proto::*;
 use crate::proxy::observe::UserAccount;
 use crate::proxy::outbound::{AnyPacket, AnyStream, PacketInfo};
 use crate::proxy::{SessionCloser, SourceAddr, TargetAddr, inbound};
-use crate::utils::new_io_other_error;
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
 use bytes::Bytes;
 use dashmap::DashMap;
@@ -216,7 +215,7 @@ impl AnyPacket for AnytlsInboundUdp {
         self.write_tx
             .send((self.stream_id, Command::Psh, packet))
             .await
-            .map_err(|_| new_io_other_error("UDP write closed"))?;
+            .map_err(|_| anyhow!("UDP write closed"))?;
         Ok(len)
     }
 
@@ -292,7 +291,7 @@ impl InboundSession {
                 "Anytls inbound auth failed from {}: password mismatch",
                 peer_addr
             );
-            return Err(new_io_other_error("auth failed: password mismatch").into());
+            bail!("auth failed: password mismatch");
         };
         let user = identity.account();
 
@@ -310,7 +309,7 @@ impl InboundSession {
         if cmd != Command::Settings {
             let alert = format!("expected cmdSettings, got cmd={:?}", cmd);
             write_frame(&mut tls_write, 0, Command::Alert, alert.as_bytes()).await?;
-            return Err(new_io_other_error(alert).into());
+            bail!("{alert}");
         }
 
         let client_ver = parse_version(&settings_data);
@@ -623,7 +622,7 @@ fn parse_target_from_syn(data: &[u8]) -> Result<TargetAddr> {
                 bail!("SYN domain data too short");
             }
             let domain = String::from_utf8(data[2..2 + domain_len].to_vec())
-                .map_err(|e| new_io_other_error(format!("invalid domain: {}", e)))?;
+                .map_err(|e| anyhow!("invalid domain: {e}"))?;
             let port = u16::from_be_bytes([data[2 + domain_len], data[3 + domain_len]]);
             Ok(TargetAddr::Domain(domain, port))
         }

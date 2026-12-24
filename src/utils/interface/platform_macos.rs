@@ -1,7 +1,7 @@
 use super::InterfaceInfo;
-use crate::utils::new_io_other_error;
+use crate::utils::error::Context;
+use anyhow::{Result, bail};
 use hashbrown::HashMap;
-use std::io;
 use std::net::{IpAddr, Ipv4Addr};
 use std::process::Command;
 
@@ -42,9 +42,9 @@ pub(super) fn enhance_interface(
     }
 }
 
-pub(super) fn set_dns(iface: &InterfaceInfo, dns: &[IpAddr]) -> io::Result<()> {
+pub(super) fn set_dns(iface: &InterfaceInfo, dns: &[IpAddr]) -> Result<()> {
     let service_name = get_macos_service_name(&iface.name)
-        .ok_or_else(|| new_io_other_error(format!("Service name for {} not found", iface.name)))?;
+        .with_context(|| format!("Service name for {} not found", iface.name))?;
 
     let mut args = vec!["-setdnsservers", &service_name];
     let dns_strings: Vec<String> = dns.iter().map(|ip| ip.to_string()).collect();
@@ -55,25 +55,21 @@ pub(super) fn set_dns(iface: &InterfaceInfo, dns: &[IpAddr]) -> io::Result<()> {
     let output = Command::new("networksetup").args(&args).output()?;
 
     if !output.status.success() {
-        return Err(new_io_other_error(
-            String::from_utf8_lossy(&output.stderr).to_string(),
-        ));
+        bail!("{}", String::from_utf8_lossy(&output.stderr));
     }
     Ok(())
 }
 
-pub(super) fn restore_dns(iface: &InterfaceInfo) -> io::Result<()> {
+pub(super) fn restore_dns(iface: &InterfaceInfo) -> Result<()> {
     let service_name = get_macos_service_name(&iface.name)
-        .ok_or_else(|| new_io_other_error(format!("Service name for {} not found", iface.name)))?;
+        .with_context(|| format!("Service name for {} not found", iface.name))?;
 
     let output = Command::new("networksetup")
         .args(&["-setdnsservers", &service_name, "Empty"])
         .output()?;
 
     if !output.status.success() {
-        return Err(new_io_other_error(
-            String::from_utf8_lossy(&output.stderr).to_string(),
-        ));
+        bail!("{}", String::from_utf8_lossy(&output.stderr));
     }
     Ok(())
 }

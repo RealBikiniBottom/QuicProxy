@@ -4,39 +4,34 @@ use std::fs::File;
 use std::io::{self, BufReader};
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use tokio_rustls::rustls;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 use crate::proxy::{TlsConfig, configure_jls_client, configure_jls_server};
-use crate::utils::new_io_other_error;
+use crate::utils::error::Context;
 
-pub fn load_certs(path: &str) -> io::Result<Vec<CertificateDer<'static>>> {
-    let file = File::open(path).map_err(|e| {
-        io::Error::new(
-            e.kind(),
-            format!("failed to open certificate file {path}: {e}"),
-        )
-    })?;
+pub fn load_certs(path: &str) -> Result<Vec<CertificateDer<'static>>> {
+    let file =
+        File::open(path).with_context(|| format!("failed to open certificate file {path}"))?;
     rustls_pemfile::certs(&mut BufReader::new(file))
         .map(|cert| cert.map(|c| c.into_owned()))
-        .collect()
+        .collect::<io::Result<Vec<_>>>()
+        .map_err(anyhow::Error::from)
 }
 
-pub fn load_key(path: &str) -> io::Result<PrivateKeyDer<'static>> {
-    let file = File::open(path)
-        .map_err(|e| io::Error::new(e.kind(), format!("failed to open key file {path}: {e}")))?;
+pub fn load_key(path: &str) -> Result<PrivateKeyDer<'static>> {
+    let file = File::open(path).with_context(|| format!("failed to open key file {path}"))?;
     rustls_pemfile::private_key(&mut BufReader::new(file))?
-        .ok_or_else(|| new_io_other_error(format!("no private key found in {path}")))
+        .with_context(|| format!("no private key found in {path}"))
 }
 
 /// A throwaway certificate for `localhost`, for servers configured without one.
-pub fn self_signed_localhost() -> io::Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)>
-{
+pub fn self_signed_localhost() -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-        .map_err(|e| new_io_other_error(format!("Failed to generate cert: {}", e)))?;
+        .context("Failed to generate cert")?;
     let key = PrivateKeyDer::try_from(cert.signing_key.serialize_der())
-        .map_err(|e| new_io_other_error(format!("Invalid private key: {}", e)))?;
+        .map_err(|e| anyhow!("Invalid private key: {e}"))?;
     Ok((vec![CertificateDer::from(cert.cert.der().to_vec())], key))
 }
 
@@ -58,7 +53,7 @@ pub fn client_config(tls: &TlsConfig) -> Result<rustls::ClientConfig> {
         match tls.cert.as_deref() {
             Some(cert_path) => {
                 for cert in load_certs(cert_path)? {
-                    root_store.add(cert).map_err(new_io_other_error)?;
+                    root_store.add(cert)?;
                 }
             }
             None => root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
@@ -86,7 +81,7 @@ pub fn server_config(tls: &TlsConfig, protocol: &str) -> Result<rustls::ServerCo
     let mut config = crate::utils::ntp::tls::server_builder()
         .with_no_client_auth()
         .with_single_cert(certs, key)
-        .map_err(|e| new_io_other_error(format!("TLS config error: {}", e)))?;
+        .context("TLS config error")?;
     configure_jls_server(&mut config, tls);
     Ok(config)
 }
@@ -133,5 +128,26 @@ impl rustls::client::danger::ServerCertVerifier for SkipServerVerification {
             rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
             rustls::SignatureScheme::ED25519,
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn self_signed_localhost_succeeds() {
+        let (certs, _key) = self_signed_localhost().unwrap();
+        assert_eq!(certs.len(), 1);
+    }
+
+    #[test]
+    fn load_key_missing_private_key_reports_path() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().to_str().unwrap();
+        let err = load_key(path).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("no private key found"), "{msg}");
+        assert!(msg.contains(path), "{msg}");
     }
 }

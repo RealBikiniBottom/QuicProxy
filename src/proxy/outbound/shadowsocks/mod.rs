@@ -18,7 +18,6 @@ use crate::proxy::outbound::dial::DialOptions;
 use crate::proxy::outbound::{AnyOutbound, AnyPacket, AnyStream, PacketInfo};
 use crate::proxy::shadowsocks_proto::{parse_cipher, target_to_address};
 use crate::proxy::{SourceAddr, TargetAddr};
-use crate::utils::new_io_other_error;
 
 use bytes::Bytes;
 use tokio::sync::Mutex;
@@ -115,9 +114,7 @@ impl AnyOutbound for ShadowsocksOutbound {
         stream: AnyStream,
     ) -> anyhow::Result<AnyStream> {
         let ctx = SsContext::new_shared(ServerType::Local);
-        let cfg = self
-            .server_config()
-            .map_err(|e| new_io_other_error(format!("ss config: {}", e)))?;
+        let cfg = self.server_config().context("ss config")?;
 
         let ss_stream =
             ProxyClientStream::from_stream(ctx, stream, &cfg, target_to_address(target));
@@ -127,15 +124,13 @@ impl AnyOutbound for ShadowsocksOutbound {
 
     async fn connect_packet(&self, _target: &TargetAddr) -> anyhow::Result<Arc<dyn AnyPacket>> {
         let ctx = SsContext::new_shared(ServerType::Local);
-        let cfg = self
-            .server_config()
-            .map_err(|e| new_io_other_error(format!("ss config: {}", e)))?;
+        let cfg = self.server_config().context("ss config")?;
 
         let proxy_addr = self.resolve_addr(&self.server).await?;
         let tokio_socket = self
             .new_udp_socket(proxy_addr)
             .await
-            .map_err(|e| new_io_other_error(format!("ss udp socket: {}", e)))?;
+            .context("ss udp socket")?;
 
         // Convert tokio UdpSocket to shadowsocks UdpSocket (which implements DatagramSend/Receive)
         let ss_socket: shadowsocks::net::udp::UdpSocket = tokio_socket.into();
@@ -184,7 +179,7 @@ where
         inner
             .send((target.clone(), buf))
             .await
-            .map_err(|e| new_io_other_error(format!("ss udp send: {}", e)))?;
+            .context("ss udp send")?;
         Ok(len)
     }
 

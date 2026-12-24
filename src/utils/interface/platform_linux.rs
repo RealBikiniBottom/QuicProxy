@@ -1,6 +1,5 @@
 use super::InterfaceInfo;
-use crate::utils::new_io_other_error;
-use std::io;
+use anyhow::{Result, bail};
 use std::net::IpAddr;
 use std::process::Command;
 
@@ -23,7 +22,7 @@ pub(super) fn enhance_interface(
 ) {
 }
 
-pub(super) fn set_dns(iface: &InterfaceInfo, dns: &[IpAddr]) -> io::Result<()> {
+pub(super) fn set_dns(iface: &InterfaceInfo, dns: &[IpAddr]) -> Result<()> {
     let dns_strings: Vec<String> = dns.iter().map(|ip| ip.to_string()).collect();
     let interface_name = &iface.name;
 
@@ -34,9 +33,7 @@ pub(super) fn set_dns(iface: &InterfaceInfo, dns: &[IpAddr]) -> io::Result<()> {
         }
         let output = Command::new("resolvectl").args(&args).output()?;
         if !output.status.success() {
-            return Err(new_io_other_error(
-                String::from_utf8_lossy(&output.stderr).to_string(),
-            ));
+            bail!("{}", String::from_utf8_lossy(&output.stderr));
         }
         return Ok(());
     }
@@ -47,28 +44,22 @@ pub(super) fn set_dns(iface: &InterfaceInfo, dns: &[IpAddr]) -> io::Result<()> {
             .args(&["dev", "modify", interface_name, "ipv4.dns", &dns_joined])
             .output()?;
         if !output.status.success() {
-            return Err(new_io_other_error(
-                String::from_utf8_lossy(&output.stderr).to_string(),
-            ));
+            bail!("{}", String::from_utf8_lossy(&output.stderr));
         }
         return Ok(());
     }
 
-    Err(new_io_other_error(
-        "No supported DNS management tool found (resolvectl, nmcli)",
-    ))
+    bail!("No supported DNS management tool found (resolvectl, nmcli)")
 }
 
-pub(super) fn restore_dns(iface: &InterfaceInfo) -> io::Result<()> {
+pub(super) fn restore_dns(iface: &InterfaceInfo) -> Result<()> {
     let interface_name = &iface.name;
     if Command::new("resolvectl").arg("--version").output().is_ok() {
         let output = Command::new("resolvectl")
             .args(&["revert", interface_name])
             .output()?;
         if !output.status.success() {
-            return Err(new_io_other_error(
-                String::from_utf8_lossy(&output.stderr).to_string(),
-            ));
+            bail!("{}", String::from_utf8_lossy(&output.stderr));
         }
         return Ok(());
     }
@@ -78,14 +69,10 @@ pub(super) fn restore_dns(iface: &InterfaceInfo) -> io::Result<()> {
             .args(&["dev", "modify", interface_name, "ipv4.dns", ""])
             .output()?;
         if !output.status.success() {
-            return Err(new_io_other_error(
-                String::from_utf8_lossy(&output.stderr).to_string(),
-            ));
+            bail!("{}", String::from_utf8_lossy(&output.stderr));
         }
         return Ok(());
     }
 
-    Err(new_io_other_error(
-        "No supported DNS management tool found (resolvectl, nmcli)",
-    ))
+    bail!("No supported DNS management tool found (resolvectl, nmcli)")
 }

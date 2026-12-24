@@ -25,7 +25,7 @@ use crate::proxy::outbound::{AnyOutbound, AnyPacket, AnyStream, PathState};
 use crate::proxy::{SessionCloser, TargetAddr, TlsConfig};
 use crate::utils::interface::InterfaceManager;
 use crate::utils::quic_wrap::quinn_wrap::QuinnClient;
-use crate::utils::{new_io_other_error, now};
+use crate::utils::now;
 use anyhow::{Result, bail};
 use crate::utils::error::Context;
 use async_trait::async_trait;
@@ -679,7 +679,7 @@ impl Hy2TcpStream {
                         Poll::Ready(Ok(())) => {
                             let filled = read_buf.filled().len();
                             if filled == 0 {
-                                return Poll::Ready(Err(new_io_other_error(
+                                return Poll::Ready(Err(io::Error::other(
                                     "hy2 stream closed before TCP response",
                                 )));
                             }
@@ -689,7 +689,7 @@ impl Hy2TcpStream {
                         Poll::Pending => return Poll::Pending,
                     }
                 }
-                Err(e) => return Poll::Ready(Err(new_io_other_error(e.to_string()))),
+                Err(e) => return Poll::Ready(Err(io::Error::other(e.to_string()))),
             }
         }
     }
@@ -704,9 +704,9 @@ impl AsyncRead for Hy2TcpStream {
         // Surface a remote dial error once, then report EOF.
         if let Some(message) = self.response.remote_error.take() {
             if message.is_empty() {
-                return Poll::Ready(Err(new_io_other_error("hy2 remote connection failed")));
+                return Poll::Ready(Err(io::Error::other("hy2 remote connection failed")));
             }
-            return Poll::Ready(Err(new_io_other_error(format!(
+            return Poll::Ready(Err(io::Error::other(format!(
                 "hy2 remote error: {message}"
             ))));
         }
@@ -717,9 +717,9 @@ impl AsyncRead for Hy2TcpStream {
             }
             if let Some(message) = self.response.remote_error.take() {
                 if message.is_empty() {
-                    return Poll::Ready(Err(new_io_other_error("hy2 remote connection failed")));
+                    return Poll::Ready(Err(io::Error::other("hy2 remote connection failed")));
                 }
-                return Poll::Ready(Err(new_io_other_error(format!(
+                return Poll::Ready(Err(io::Error::other(format!(
                     "hy2 remote error: {message}"
                 ))));
             }
@@ -963,22 +963,15 @@ impl Hysteria2Outbound {
 
         let conn = tokio::time::timeout(self.connect_timeout, client.connect(remote_addr))
             .await
-            .map_err(|_| {
-                new_io_other_error(format!(
+            .with_context(|| {
+                format!(
                     "[{}] hy2 connect timed out after {:?} to {}",
                     self.tag(),
                     self.connect_timeout,
                     remote_addr
-                ))
+                )
             })?
-            .map_err(|e| {
-                new_io_other_error(format!(
-                    "[{}] hy2 connect to {} failed: {:?}",
-                    self.tag(),
-                    remote_addr,
-                    e
-                ))
-            })?;
+            .with_context(|| format!("[{}] hy2 connect to {} failed", self.tag(), remote_addr))?;
 
         let (auth, control) = authenticate(&conn, &self.password, self.connect_timeout).await?;
         if auth.status != STATUS_AUTH_OK {

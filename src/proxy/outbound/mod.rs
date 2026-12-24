@@ -52,7 +52,6 @@ use crate::dns::resolve_target;
 use crate::proxy::observe::get_observer;
 use crate::proxy::{SessionCloser, TargetAddr};
 use crate::utils::interface::{InterfaceInfo, InterfaceManager, resolve_iface};
-use crate::utils::new_io_timeout_error;
 use crate::utils::shutdown;
 use crate::utils::socket::socket_helpers::{new_tcp_stream, new_udp_socket};
 
@@ -576,15 +575,15 @@ pub trait AnyOutbound: Send + Sync {
         .await
     }
 
-    async fn new_tcp_stream(&self, connect_to: SocketAddr) -> io::Result<TcpStream> {
+    async fn new_tcp_stream(&self, connect_to: SocketAddr) -> anyhow::Result<TcpStream> {
         let used_interface = select_outbound_interface(self.bind_interface(), Some(connect_to));
 
-        tokio::time::timeout(
+        Ok(tokio::time::timeout(
             self.connect_timeout(),
             new_tcp_stream(connect_to, used_interface, None),
         )
         .await
-        .map_err(|_| new_io_timeout_error("connect timeout"))?
+        .context("connect timeout")??)
     }
 
     async fn new_udp_socket(&self, connect_to: SocketAddr) -> io::Result<UdpSocket> {

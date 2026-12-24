@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use crate::utils::error::Context as _;
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -35,7 +35,7 @@ use crate::{
             dial::{DialOptions, connect_tcp_target},
         },
     },
-    utils::{interface::InterfaceManager, new_io_other_error},
+    utils::interface::InterfaceManager,
 };
 
 // ─── Protocol Constants ───────────────────────────────────────────────────────
@@ -263,7 +263,7 @@ impl Session {
             .write_tx
             .send((0, Command::Settings, Bytes::from(settings_data)))
             .await
-            .map_err(|_| new_io_other_error("failed to queue settings"))?;
+            .map_err(|_| anyhow!("failed to queue settings"))?;
 
         // Spawn write loop (starts in buffering mode)
         let session_w = session.clone();
@@ -366,7 +366,7 @@ impl Session {
                             ));
                         }
                     }
-                    return Err(new_io_other_error(format!("server alert: {}", msg)).into());
+                    bail!("server alert: {}", msg);
                 }
                 Command::UpdatePaddingScheme => match PaddingScheme::parse(&data) {
                     Ok(new_scheme) => {
@@ -627,9 +627,7 @@ impl AnytlsClient {
 
         let host = address.host();
         let sni = tls.sni.as_deref().unwrap_or(&host);
-        let tls_server_name = rustls::pki_types::ServerName::try_from(sni)
-            .map_err(|e| new_io_other_error(e))?
-            .to_owned();
+        let tls_server_name = rustls::pki_types::ServerName::try_from(sni)?.to_owned();
 
         Ok(Self {
             address,
@@ -793,7 +791,7 @@ impl AnyPacket for AnytlsUdpSocket {
         self.write_tx
             .send((self.stream_id, Command::Psh, packet))
             .await
-            .map_err(|_| new_io_other_error("UDP write channel closed"))?;
+            .map_err(|_| anyhow!("UDP write channel closed"))?;
         Ok(buf.len())
     }
 

@@ -9,7 +9,6 @@ pub mod transport;
 pub mod vmess_proto;
 
 use crate::config::{InboundConfig, OutboundConfig};
-use crate::utils::new_io_other_error;
 use anyhow::{Result, bail};
 use crate::utils::error::Context;
 use serde::Serialize;
@@ -100,8 +99,7 @@ impl TargetAddr {
                 let mut domain_bytes = vec![0u8; len as usize];
                 stream.read_exact(&mut domain_bytes).await?;
                 let port = stream.read_u16().await?;
-                let domain = String::from_utf8(domain_bytes)
-                    .map_err(|e| new_io_other_error(format!("Invalid domain: {}", e)))?;
+                let domain = String::from_utf8(domain_bytes).context("Invalid domain")?;
                 match domain.parse::<IpAddr>() {
                     Ok(ip) => Ok(TargetAddr::Ip(SocketAddr::new(ip, port))),
                     Err(_) => Ok(TargetAddr::Domain(domain, port)),
@@ -146,8 +144,7 @@ impl TargetAddr {
                 if buf.len() < end {
                     return Ok(None);
                 }
-                let domain = std::str::from_utf8(&buf[2..end - 2])
-                    .map_err(|e| new_io_other_error(format!("Invalid domain: {}", e)))?;
+                let domain = std::str::from_utf8(&buf[2..end - 2]).context("Invalid domain")?;
                 let port = port_at(end - 2);
                 let addr = match domain.parse::<IpAddr>() {
                     Ok(ip) => TargetAddr::Ip(SocketAddr::new(ip, port)),

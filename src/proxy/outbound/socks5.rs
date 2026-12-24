@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Result, bail};
 use crate::utils::error::Context;
 use async_trait::async_trait;
 use std::sync::{Arc, Mutex};
@@ -12,7 +12,6 @@ use crate::proxy::outbound::dial::DialOptions;
 use crate::proxy::outbound::{AnyOutbound, AnyPacket, AnyStream, PacketInfo};
 use crate::proxy::{SourceAddr, TargetAddr};
 
-use crate::utils::new_io_other_error;
 use crate::utils::socket::udp_recv;
 use std::time::Duration;
 
@@ -97,10 +96,7 @@ impl AnyOutbound for Socks5Outbound {
             stream.read_exact(&mut buf).await?;
 
             if buf[0] != 0x05 {
-                return Err(new_io_other_error(format!(
-                    "SOCKS5 proxy handshake failed: invalid version {}",
-                    buf[0]
-                )));
+                bail!("SOCKS5 proxy handshake failed: invalid version {}", buf[0]);
             }
 
             // Auth
@@ -119,18 +115,13 @@ impl AnyOutbound for Socks5Outbound {
                     stream.read_exact(&mut auth_resp).await?;
 
                     if auth_resp[1] != 0x00 {
-                        return Err(new_io_other_error("SOCKS5 authentication failed"));
+                        bail!("SOCKS5 authentication failed");
                     }
                 } else {
-                    return Err(new_io_other_error(
-                        "SOCKS5 proxy requested auth but no credentials provided",
-                    ));
+                    bail!("SOCKS5 proxy requested auth but no credentials provided");
                 }
             } else if buf[1] != 0x00 {
-                return Err(new_io_other_error(format!(
-                    "SOCKS5 proxy handshake failed: unsupported method {}",
-                    buf[1]
-                )));
+                bail!("SOCKS5 proxy handshake failed: unsupported method {}", buf[1]);
             }
 
             // 2. Request
@@ -139,7 +130,7 @@ impl AnyOutbound for Socks5Outbound {
 
             if let TargetAddr::Domain(domain, _) = target {
                 if domain.as_bytes().len() > 255 {
-                    return Err(new_io_other_error("Domain name too long"));
+                    bail!("Domain name too long");
                 }
             }
             request.extend_from_slice(&target.to_bytes());
@@ -152,19 +143,16 @@ impl AnyOutbound for Socks5Outbound {
             stream.read_exact(&mut head).await?;
 
             if head[0] != 0x05 {
-                return Err(new_io_other_error("Invalid SOCKS5 reply version"));
+                bail!("Invalid SOCKS5 reply version");
             }
 
             if head[1] != 0x00 {
-                return Err(new_io_other_error(format!(
-                    "SOCKS5 proxy connect failed: error code {}",
-                    head[1]
-                )));
+                bail!("SOCKS5 proxy connect failed: error code {}", head[1]);
             }
 
             let _ = TargetAddr::read_from(&mut stream).await;
 
-            Ok(Box::new(stream))
+            Ok::<AnyStream, anyhow::Error>(Box::new(stream))
         };
 
         let stream = timeout(self.connect_timeout(), handshake_future)
@@ -193,10 +181,7 @@ impl AnyOutbound for Socks5Outbound {
             stream.read_exact(&mut buf).await?;
 
             if buf[0] != 0x05 {
-                return Err(new_io_other_error(format!(
-                    "SOCKS5 proxy handshake failed: invalid version {}",
-                    buf[0]
-                )));
+                bail!("SOCKS5 proxy handshake failed: invalid version {}", buf[0]);
             }
 
             if buf[1] == 0x02 {
@@ -213,18 +198,13 @@ impl AnyOutbound for Socks5Outbound {
                     stream.read_exact(&mut auth_resp).await?;
 
                     if auth_resp[1] != 0x00 {
-                        return Err(new_io_other_error("SOCKS5 authentication failed"));
+                        bail!("SOCKS5 authentication failed");
                     }
                 } else {
-                    return Err(new_io_other_error(
-                        "SOCKS5 proxy requested auth but no credentials provided",
-                    ));
+                    bail!("SOCKS5 proxy requested auth but no credentials provided");
                 }
             } else if buf[1] != 0x00 {
-                return Err(new_io_other_error(format!(
-                    "SOCKS5 proxy handshake failed: unsupported method {}",
-                    buf[1]
-                )));
+                bail!("SOCKS5 proxy handshake failed: unsupported method {}", buf[1]);
             }
 
             // UDP ASSOCIATE
@@ -235,24 +215,17 @@ impl AnyOutbound for Socks5Outbound {
             stream.read_exact(&mut head).await?;
 
             if head[0] != 0x05 {
-                return Err(new_io_other_error("Invalid SOCKS5 reply version"));
+                bail!("Invalid SOCKS5 reply version");
             }
             if head[1] != 0x00 {
-                return Err(new_io_other_error(format!(
-                    "SOCKS5 UDP ASSOCIATE failed: error code {}",
-                    head[1]
-                )));
+                bail!("SOCKS5 UDP ASSOCIATE failed: error code {}", head[1]);
             }
 
-            let relay_target = TargetAddr::read_from(&mut stream)
-                .await
-                .map_err(|e| new_io_other_error(format!("{e}")))?;
+            let relay_target = TargetAddr::read_from(&mut stream).await?;
             let relay_addr = match relay_target {
                 TargetAddr::Ip(sa) => sa,
                 TargetAddr::Domain(_, _) => {
-                    return Err(new_io_other_error(
-                        "SOCKS5 UDP relay returned domain, which is not supported yet",
-                    ));
+                    bail!("SOCKS5 UDP relay returned domain, which is not supported yet");
                 }
             };
 
@@ -260,10 +233,10 @@ impl AnyOutbound for Socks5Outbound {
             let mut header = vec![0x00, 0x00, 0x00];
             header.extend_from_slice(&target.to_bytes());
 
-            Ok((relay_addr, header))
+            Ok::<_, anyhow::Error>((relay_addr, header))
         })
         .await
-        .map_err(|_| crate::utils::new_io_timeout_error("SOCKS5 connect timeout"))??;
+        .context("SOCKS5 connect timeout")??;
 
         // Connect UDP socket
         let udp_socket = self.new_udp_socket(relay_addr).await?;

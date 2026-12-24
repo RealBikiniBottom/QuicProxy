@@ -12,7 +12,6 @@ use crate::proxy::outbound::dial::DialOptions;
 use crate::proxy::outbound::{AnyOutbound, AnyPacket, AnyStream, PacketInfo};
 use crate::proxy::vmess_proto::{Builder, OutboundDatagramVmess, VmessOption};
 use crate::proxy::{SourceAddr, TargetAddr};
-use crate::utils::new_io_other_error;
 
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
@@ -84,13 +83,12 @@ impl VmessOutbound {
         udp: bool,
     ) -> anyhow::Result<AnyStream> {
         let opt = self.build_vmess_option(target, udp)?;
-        let builder =
-            Builder::new(&opt).map_err(|e| new_io_other_error(format!("vmess builder: {}", e)))?;
+        let builder = Builder::new(&opt).context("vmess builder")?;
 
         let vmess_stream = timeout(self.connect_timeout(), builder.proxy_stream(stream))
             .await
             .with_context(|| format!("vmess connect timeout after {:?}", self.connect_timeout()))?
-            .map_err(|e| new_io_other_error(format!("vmess connect: {}", e)))?;
+            .context("vmess connect")?;
 
         Ok(Box::new(vmess_stream))
     }
@@ -168,7 +166,7 @@ impl AnyPacket for VmessUdpSocket {
 
         sink.send((self.target.clone(), buf))
             .await
-            .map_err(|e| new_io_other_error(format!("vmess udp send: {}", e)))?;
+            .context("vmess udp send")?;
 
         Ok(len)
     }

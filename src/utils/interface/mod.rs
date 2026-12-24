@@ -26,10 +26,10 @@ pub type InterfaceInfo = netdev::Interface;
 pub trait InterfaceInfoExt {
     fn display_name(&self) -> String;
     fn is_usable(&self) -> bool;
-    fn set_dns(&self, dns: &[IpAddr]) -> std::io::Result<()>;
+    fn set_dns(&self, dns: &[IpAddr]) -> anyhow::Result<()>;
     fn get_dns(&self) -> std::io::Result<Vec<IpAddr>>;
-    fn restore_dns(&self) -> std::io::Result<()>;
-    fn set_metric(&self, metric: u32) -> std::io::Result<()>;
+    fn restore_dns(&self) -> anyhow::Result<()>;
+    fn set_metric(&self, metric: u32) -> anyhow::Result<()>;
 }
 
 impl InterfaceInfoExt for netdev::Interface {
@@ -67,7 +67,7 @@ impl InterfaceInfoExt for netdev::Interface {
         ok
     }
 
-    fn set_dns(&self, dns: &[IpAddr]) -> std::io::Result<()> {
+    fn set_dns(&self, dns: &[IpAddr]) -> anyhow::Result<()> {
         if dns.is_empty() {
             return self.restore_dns();
         }
@@ -78,11 +78,11 @@ impl InterfaceInfoExt for netdev::Interface {
         Ok(self.dns_servers.clone())
     }
 
-    fn restore_dns(&self) -> std::io::Result<()> {
+    fn restore_dns(&self) -> anyhow::Result<()> {
         platform::restore_dns(self)
     }
 
-    fn set_metric(&self, metric: u32) -> std::io::Result<()> {
+    fn set_metric(&self, metric: u32) -> anyhow::Result<()> {
         #[cfg(windows)]
         {
             platform::set_metric(self, metric)

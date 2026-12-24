@@ -1,6 +1,5 @@
 use super::InterfaceInfo;
-use crate::utils::new_io_other_error;
-use std::io;
+use anyhow::{Result, bail};
 use std::net::IpAddr;
 use std::process::Command;
 
@@ -22,7 +21,7 @@ pub(super) fn enhance_interface(
 ) {
 }
 
-pub(super) fn set_dns(iface: &InterfaceInfo, dns: &[IpAddr]) -> io::Result<()> {
+pub(super) fn set_dns(iface: &InterfaceInfo, dns: &[IpAddr]) -> Result<()> {
     let interface_name = iface.friendly_name.as_ref().unwrap_or(&iface.name);
 
     // IPv4
@@ -41,9 +40,7 @@ pub(super) fn set_dns(iface: &InterfaceInfo, dns: &[IpAddr]) -> io::Result<()> {
             ])
             .output()?;
         if !output.status.success() {
-            return Err(new_io_other_error(
-                String::from_utf8_lossy(&output.stderr).to_string(),
-            ));
+            bail!("{}", String::from_utf8_lossy(&output.stderr));
         }
 
         for (i, ip) in v4_dns.iter().enumerate().skip(1) {
@@ -110,7 +107,7 @@ pub(super) fn set_dns(iface: &InterfaceInfo, dns: &[IpAddr]) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn set_metric(iface: &InterfaceInfo, metric: u32) -> io::Result<()> {
+pub(super) fn set_metric(iface: &InterfaceInfo, metric: u32) -> Result<()> {
     let interface_name = iface.friendly_name.as_ref().unwrap_or(&iface.name);
 
     // Set IPv4 metric
@@ -125,9 +122,7 @@ pub(super) fn set_metric(iface: &InterfaceInfo, metric: u32) -> io::Result<()> {
         ])
         .output()?;
     if !output.status.success() {
-        return Err(new_io_other_error(
-            String::from_utf8_lossy(&output.stderr).to_string(),
-        ));
+        bail!("{}", String::from_utf8_lossy(&output.stderr));
     }
 
     // Set IPv6 metric
@@ -145,7 +140,7 @@ pub(super) fn set_metric(iface: &InterfaceInfo, metric: u32) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn restore_dns(iface: &InterfaceInfo) -> io::Result<()> {
+pub(super) fn restore_dns(iface: &InterfaceInfo) -> Result<()> {
     let interface_name = iface.friendly_name.as_ref().unwrap_or(&iface.name);
 
     // Restore IPv4

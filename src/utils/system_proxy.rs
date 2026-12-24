@@ -1,6 +1,4 @@
 #[allow(unused_imports)]
-use crate::utils::new_io_other_error;
-#[allow(unused_imports)]
 use std::process::Command;
 #[allow(unused_imports)]
 use std::sync::Mutex;

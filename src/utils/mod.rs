@@ -106,20 +106,6 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for PrefixedReadStream<S> {
     }
 }
 
-pub fn new_io_other_error<T>(msg: T) -> io::Error
-where
-    T: Into<Box<dyn std::error::Error + Send + Sync>>,
-{
-    io::Error::other(msg.into())
-}
-
-pub fn new_io_timeout_error<T>(msg: T) -> io::Error
-where
-    T: Into<Box<dyn std::error::Error + Send + Sync>>,
-{
-    io::Error::new(io::ErrorKind::TimedOut, msg.into())
-}
-
 // Use a larger forwarding buffer to avoid turning sustained uploads into tiny
 // writes on the outbound transport path.
 #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]

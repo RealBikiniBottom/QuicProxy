@@ -7,7 +7,9 @@ use crate::proxy::inbound::listener::{
 };
 use crate::proxy::observe::UserAccount;
 use crate::proxy::outbound::AnyStream;
-use crate::utils::{PrefixedReadStream, new_io_other_error};
+use crate::utils::PrefixedReadStream;
+use crate::utils::error::Context;
+use anyhow::{Result, bail};
 use async_trait::async_trait;
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
@@ -102,7 +104,7 @@ impl AnyInbound for HttpInbound {
 pub async fn handle_client<S>(
     mut socket: S,
     users: Option<Arc<[AuthUser]>>,
-) -> std::io::Result<Option<StreamHandler<S>>>
+) -> Result<Option<StreamHandler<S>>>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -137,14 +139,13 @@ where
                     (Some(m), Some(p), Some(offset), h, auth)
                 }
                 Ok(httparse::Status::Partial) => (None, None, None, None, None),
-                Err(e) => return Err(new_io_other_error(format!("Invalid HTTP request: {}", e))),
+                Err(e) => bail!("Invalid HTTP request: {}", e),
             }
         };
 
         if let Some(method) = method {
-            let path = path.ok_or_else(|| new_io_other_error("path missing in parsed request"))?;
-            let offset = headers_offset
-                .ok_or_else(|| new_io_other_error("headers_offset missing in parsed request"))?;
+            let path = path.context("path missing in parsed request")?;
+            let offset = headers_offset.context("headers_offset missing in parsed request")?;
 
             let user = if let Some(users) = &users {
                 let credentials = auth_header
@@ -163,7 +164,7 @@ where
                 let Some(account) = account else {
                     let response = "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"Proxy\"\r\nContent-Length: 0\r\n\r\n";
                     socket.write_all(response.as_bytes()).await?;
-                    return Err(new_io_other_error("Authentication failed"));
+                    bail!("Authentication failed");
                 };
                 Some(UserAccount::new(account.username.as_str()))
             } else {
@@ -201,7 +202,7 @@ where
                 } else if let Some(host) = host_header {
                     parse_host_header(&host)?
                 } else {
-                    return Err(new_io_other_error("No Host header or absolute URI"));
+                    bail!("No Host header or absolute URI");
                 };
 
                 // Forward everything we read so far
@@ -215,7 +216,7 @@ where
     }
 }
 
-fn parse_target(path: &str) -> std::io::Result<TargetAddr> {
+fn parse_target(path: &str) -> Result<TargetAddr> {
     // path for CONNECT is usually "host:port"
     if let Ok(addr) = path.parse::<std::net::SocketAddr>() {
         return Ok(TargetAddr::Ip(addr));
@@ -228,13 +229,10 @@ fn parse_target(path: &str) -> std::io::Result<TargetAddr> {
         }
     }
 
-    Err(new_io_other_error(format!(
-        "Invalid target in CONNECT: {}",
-        path
-    )))
+    bail!("Invalid target in CONNECT: {}", path)
 }
 
-fn parse_host_header(host: &str) -> std::io::Result<TargetAddr> {
+fn parse_host_header(host: &str) -> Result<TargetAddr> {
     // host header can be "domain" or "domain:port" or "ip:port"
     if let Ok(addr) = host.parse::<std::net::SocketAddr>() {
         return Ok(TargetAddr::Ip(addr));
@@ -250,7 +248,7 @@ fn parse_host_header(host: &str) -> std::io::Result<TargetAddr> {
     Ok(TargetAddr::Domain(host.to_string(), 80))
 }
 
-fn parse_url_target(url: &str) -> std::io::Result<TargetAddr> {
+fn parse_url_target(url: &str) -> Result<TargetAddr> {
     // Basic parsing for http://host:port/path or http://host/path
     // We can use a proper URL parser if we add 'url' crate, but for now manual parsing is okay if simple.
     // Or we can just strip scheme.

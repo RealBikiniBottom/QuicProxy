@@ -25,7 +25,6 @@ use crate::proxy::outbound::{AnyPacket, PacketInfo};
 use crate::proxy::{SessionCloser, TargetAddr};
 use crate::utils::format_duration;
 use crate::utils::keyed_notify::KeyedNotify;
-use crate::utils::new_io_other_error;
 use crate::utils::now;
 use crate::utils::now_millis;
 use crate::utils::quic_wrap::quinn_wrap::{QuinnBistream, zero_rtt_rejected};
@@ -827,13 +826,12 @@ impl AnyPacket for ShadowQuicUdpPacket {
 pub async fn read_context_id(
     bistream: &mut QuinnBistream,
     duration: Duration,
-) -> std::io::Result<u16> {
+) -> anyhow::Result<u16> {
     let mut buf = [0u8; 2];
-    match timeout(duration, bistream.read_exact(&mut buf)).await {
-        Ok(Ok(_)) => Ok(u16::from_be_bytes(buf)),
-        Ok(Err(e)) => Err(e),
-        Err(e) => Err(new_io_other_error(e)),
-    }
+    timeout(duration, bistream.read_exact(&mut buf))
+        .await
+        .context("read context id timed out")??;
+    Ok(u16::from_be_bytes(buf))
 }
 
 pub static SUNNY_QUIC_AUTH_LEN: usize = 64;

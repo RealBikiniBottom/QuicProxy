@@ -214,7 +214,7 @@ dependencies = [
  "nom",
  "num-traits",
  "rusticata-macros",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "time",
 ]
 
@@ -934,7 +934,7 @@ version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "71958f69fb2de856c5dd51ac9377e986ca1aa5919f931bf5395a807277f889a0"
 dependencies = [
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -1090,18 +1090,18 @@ dependencies = [
 
 [[package]]
 name = "etherparse"
-version = "0.16.1"
+version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6675b9dd3d8cdc640df22790dd5a5154851cbab08bafac465a676cc71c164f77"
+checksum = "b8a93e5c0427d1be4e263faf231fb7e1355de5e8037c064a0192852bffbbff5d"
 dependencies = [
  "arrayvec",
 ]
 
 [[package]]
 name = "etherparse"
-version = "0.21.1"
+version = "0.21.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c78ea1640fbca18d7d2c7459be6db63705ca8cce8a18be4045f4ad7a1e7c4311"
+checksum = "26244ada7c3f66bddb519091de2284702c65b0d7c847e52e56d36bdc272014ed"
 dependencies = [
  "arrayvec",
 ]
@@ -1443,7 +1443,7 @@ dependencies = [
  "ipnet",
  "jni 0.22.5",
  "rand 0.10.5",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tinyvec",
  "tokio",
  "tracing",
@@ -1472,7 +1472,7 @@ dependencies = [
  "rand 0.9.5",
  "ring",
  "rustls 0.23.46",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tinyvec",
  "tokio",
  "tokio-rustls 0.26.6",
@@ -1494,7 +1494,7 @@ dependencies = [
  "prefix-trie",
  "rand 0.10.5",
  "ring",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tinyvec",
  "tracing",
  "url",
@@ -1515,7 +1515,7 @@ dependencies = [
  "rand 0.9.5",
  "rustls 0.23.46",
  "smallvec",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tokio",
  "tokio-rustls 0.26.6",
  "tracing",
@@ -1542,7 +1542,7 @@ dependencies = [
  "resolv-conf",
  "smallvec",
  "system-configuration",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tokio",
  "tracing",
 ]
@@ -1950,7 +1950,7 @@ dependencies = [
  "jni-sys 0.4.1",
  "log",
  "simd_cesu8",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "windows-link 0.100.0",
 ]
 
@@ -2162,7 +2162,7 @@ dependencies = [
  "memchr",
  "memmap2",
  "serde",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -2293,7 +2293,7 @@ dependencies = [
  "nix 0.30.1",
  "scopeguard",
  "system-configuration-sys",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "widestring",
  "windows 0.61.3",
 ]
@@ -2385,7 +2385,7 @@ name = "netstack-smoltcp"
 version = "0.2.4"
 source = "git+https://github.com/cavivie/netstack-smoltcp?rev=f29f90b841ac508397dbf280787c8de4686d4da4#f29f90b841ac508397dbf280787c8de4686d4da4"
 dependencies = [
- "etherparse 0.16.1",
+ "etherparse 0.16.2",
  "futures",
  "rand 0.8.8",
  "smoltcp",
@@ -2919,7 +2919,7 @@ dependencies = [
  "crc32fast",
  "dashmap",
  "digest 0.10.7",
- "etherparse 0.21.1",
+ "etherparse 0.21.2",
  "futures",
  "hashbrown 0.17.2",
  "hex",
@@ -2994,7 +2994,7 @@ dependencies = [
  "rustc-hash 2.1.5",
  "rustls 0.23.46",
  "socket2",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tokio",
  "tracing",
  "web-time",
@@ -3013,7 +3013,7 @@ dependencies = [
  "rustc-hash 2.1.5",
  "rustls 0.23.36",
  "socket2",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tokio",
  "tracing",
  "web-time",
@@ -3035,7 +3035,7 @@ dependencies = [
  "rustls 0.23.46",
  "rustls-pki-types",
  "slab",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tinyvec",
  "tracing",
  "web-time",
@@ -3056,7 +3056,7 @@ dependencies = [
  "rustls 0.23.36",
  "rustls-pki-types",
  "slab",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tinyvec",
  "tracing",
  "web-time",
@@ -3641,7 +3641,7 @@ dependencies = [
  "shadowsocks-crypto",
  "socket2",
  "spin 0.12.3",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tokio",
  "tokio-tfo",
  "trait-variant",
@@ -3936,11 +3936,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.23"
+version = "2.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9db61b622b9f55b89547fe01fd3aa62b9a706d134861ddb1756ee1ddab6749e2"
+checksum = "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6"
 dependencies = [
- "thiserror-impl 2.0.23",
+ "thiserror-impl 2.0.24",
 ]
 
 [[package]]
@@ -3956,9 +3956,9 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.23"
+version = "2.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "647b465dac7ed29b9fc76840e98499e8923b0a8f4c559590c8a5aead4a78422b"
+checksum = "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4216,7 +4216,7 @@ checksum = "56e3fe0775abb70cbc66b077673efaa6dcaaf562728ff553d61e82537737a554"
 dependencies = [
  "crossbeam-channel",
  "symlink",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "time",
  "tracing-subscriber",
 ]
@@ -4336,7 +4336,7 @@ dependencies = [
  "log",
  "rand 0.9.5",
  "sha1 0.10.7",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "utf-8",
 ]
 
@@ -5141,7 +5141,7 @@ dependencies = [
  "oid-registry",
  "ring",
  "rusticata-macros",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "time",
 ]
 

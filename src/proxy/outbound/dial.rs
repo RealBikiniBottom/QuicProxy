@@ -20,7 +20,6 @@ use crate::config::OutboundConfig;
 use crate::dns::{dns_server_for, resolve_target_all};
 use crate::proxy::TargetAddr;
 use crate::utils::error::Context;
-use crate::utils::new_io_timeout_error;
 use crate::utils::socket::socket_helpers::new_tcp_stream;
 
 /// How long an address that failed to connect is tried after the others.
@@ -187,12 +186,15 @@ pub async fn connect_tcp_target(
     let connect = |addr: SocketAddr| {
         new_tcp_stream(addr, select_outbound_interface(bind_interface, Some(addr)), None)
     };
-    let result = tokio::time::timeout(
+    let result: Result<TcpStream> = match tokio::time::timeout(
         connect_timeout,
         connect_tcp_any(&addrs, options.attempt_delay, connect),
     )
     .await
-    .unwrap_or_else(|_| Err(new_io_timeout_error("connect timeout")));
+    {
+        Ok(res) => res.map_err(anyhow::Error::from),
+        Err(_) => Err(anyhow::anyhow!("connect timeout")),
+    };
 
     if result.is_err()
         && let TargetAddr::Domain(domain, _) = target

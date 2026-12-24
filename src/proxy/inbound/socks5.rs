@@ -8,12 +8,11 @@ use crate::proxy::observe::UserAccount;
 use crate::proxy::outbound::{AnyPacket, AnyStream, PacketInfo};
 use crate::proxy::router::{Router, start_udp_loop};
 use crate::proxy::{SourceAddr, TargetAddr};
-use crate::utils::new_io_other_error;
+use anyhow::{Result, bail};
 use crate::utils::socket::socket_helpers::ensure_udp_send_buffer;
 use crate::utils::socket::udp_recv;
 use async_trait::async_trait;
 use bytes::Bytes;
-use std::io::Result;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -254,7 +253,7 @@ where
     tcp_socket.read_exact(&mut buf).await?;
 
     if buf[0] != 0x05 {
-        return Err(new_io_other_error("Not SOCKS5 protocol"));
+        bail!("Not SOCKS5 protocol");
     }
 
     let nmethods = buf[1] as usize;
@@ -266,13 +265,13 @@ where
             0x02
         } else {
             tcp_socket.write_all(&[0x05, 0xFF]).await?;
-            return Err(new_io_other_error("No acceptable methods (auth required)"));
+            bail!("No acceptable methods (auth required)");
         }
     } else if methods.contains(&0x00) {
         0x00
     } else {
         tcp_socket.write_all(&[0x05, 0xFF]).await?;
-        return Err(new_io_other_error("No acceptable methods"));
+        bail!("No acceptable methods");
     };
 
     tcp_socket.write_all(&[0x05, method]).await?;
@@ -281,7 +280,7 @@ where
         let mut ver = [0u8; 1];
         tcp_socket.read_exact(&mut ver).await?;
         if ver[0] != 0x01 {
-            return Err(new_io_other_error("Unsupported auth version"));
+            bail!("Unsupported auth version");
         }
 
         let mut ulen = [0u8; 1];
@@ -301,7 +300,7 @@ where
         });
         let Some(account) = account else {
             tcp_socket.write_all(&[0x01, 0x01]).await?;
-            return Err(new_io_other_error("Authentication failed"));
+            bail!("Authentication failed");
         };
         tcp_socket.write_all(&[0x01, 0x00]).await?;
         Some(UserAccount::new(account.username.as_str()))
@@ -314,7 +313,7 @@ where
     let ver = head[0];
     let cmd = head[1];
     if ver != 0x05 {
-        return Err(new_io_other_error("Malformed SOCKS5 request"));
+        bail!("Malformed SOCKS5 request");
     }
 
     match cmd {
@@ -372,7 +371,7 @@ where
             tcp_socket
                 .write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
                 .await?;
-            Err(new_io_other_error(format!("Unsupported command: {}", cmd)))
+            bail!("Unsupported command: {}", cmd);
         }
     }
 }
@@ -381,7 +380,5 @@ async fn parse_target<S>(socket: &mut S) -> Result<TargetAddr>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
-    TargetAddr::read_from(socket)
-        .await
-        .map_err(|e| std::io::Error::other(format!("{e}")))
+    TargetAddr::read_from(socket).await
 }

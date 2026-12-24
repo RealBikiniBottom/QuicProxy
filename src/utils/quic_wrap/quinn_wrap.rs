@@ -20,7 +20,6 @@ use tokio::sync::mpsc;
 use tracing::{debug, error, info, trace, warn};
 
 use crate::config::AuthUser;
-use crate::utils::new_io_other_error;
 use crate::utils::socket::socket_helpers::{
     try_create_dualstack_udpsocket, tune_quic_socket_buffers,
 };
@@ -516,11 +515,11 @@ impl QuinnServer {
     }
 
     // accept new connection.
-    pub async fn accept(&mut self) -> io::Result<Arc<quinn::Connection>> {
+    pub async fn accept(&mut self) -> anyhow::Result<Arc<quinn::Connection>> {
         self.accept_connection_rx
             .recv()
             .await
-            .ok_or(new_io_other_error("Listener closed"))
+            .context("Listener closed")
     }
 
     pub fn updater(&self) -> Arc<ServerConfigUpdater> {

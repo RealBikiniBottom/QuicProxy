@@ -1,6 +1,5 @@
 use crate::proxy::TargetAddr;
 use crate::proxy::outbound::{AnyOutbound, AnyPacket, AnyStream};
-use crate::utils::new_io_other_error;
 use anyhow::Result;
 use async_trait::async_trait;
 use std::net::IpAddr;
@@ -182,7 +181,7 @@ impl AsyncWrite for PoolStream {
             Poll::Ready(Err(e)) => {
                 if !this.is_try_once {
                     this.is_try_once = true;
-                    return Poll::Ready(Err(new_io_other_error(POOL_SHOULD_RETRY)));
+                    return Poll::Ready(Err(std::io::Error::other(POOL_SHOULD_RETRY)));
                 }
                 Poll::Ready(Err(e))
             }

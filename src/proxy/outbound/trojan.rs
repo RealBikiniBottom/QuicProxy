@@ -18,7 +18,6 @@ use crate::proxy::{
     SourceAddr, TargetAddr, TlsConfig,
     outbound::{AnyOutbound, AnyPacket, AnyStream, LazyHandshakeStream, PacketInfo},
 };
-use crate::utils::new_io_other_error;
 use crate::utils::read_ahead;
 use bytes::{Buf, Bytes, BytesMut};
 use tokio::io::AsyncWriteExt;
@@ -110,9 +109,7 @@ impl TrojanOutbound {
     ) -> Result<rustls::pki_types::ServerName<'static>> {
         let host = address.host();
         let name = tls.sni.as_deref().unwrap_or(&host);
-        Ok(rustls::pki_types::ServerName::try_from(name)
-            .map_err(|e| new_io_other_error(e))?
-            .to_owned())
+        Ok(rustls::pki_types::ServerName::try_from(name)?.to_owned())
     }
 
     async fn connect_tls<S>(&self, stream: S) -> Result<tokio_rustls::client::TlsStream<S>>

@@ -2,7 +2,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use aead::KeyInit;
 use aes::cipher::{BlockDecrypt, BlockEncrypt};
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use bytes::{Buf, BufMut, BytesMut};
 
 use super::kdf::{
@@ -12,7 +12,6 @@ use super::kdf::{
     KDF_SALT_CONST_VMESS_HEADER_PAYLOAD_LENGTH_AEAD_KEY,
 };
 use crate::proxy::TargetAddr;
-use crate::utils::new_io_other_error;
 
 pub(crate) fn auth_id_cipher(cmd_key: &[u8; 16]) -> aes::Aes128 {
     let pk = kdf::vmess_kdf_1_one_shot(&cmd_key[..], KDF_SALT_CONST_AUTH_ID_ENCRYPTION_KEY);
@@ -126,7 +125,7 @@ pub(crate) fn aes_gcm_encrypt(
     use aes_gcm::aead::Aead;
 
     let cipher = aes_gcm::Aes128Gcm::new_from_slice(key)
-        .map_err(|e| new_io_other_error(format!("AES-GCM init: {}", e)))?;
+        .map_err(|e| anyhow!("AES-GCM init: {e}"))?;
     let nonce = aes_gcm::Nonce::from_slice(nonce);
     cipher
         .encrypt(
@@ -136,7 +135,7 @@ pub(crate) fn aes_gcm_encrypt(
                 aad: associated_data.unwrap_or_default(),
             },
         )
-        .map_err(|e| new_io_other_error(format!("AES-GCM encrypt: {}", e)).into())
+        .map_err(|e| anyhow!("AES-GCM encrypt: {e}"))
 }
 
 pub(crate) fn aes_gcm_decrypt(
@@ -148,7 +147,7 @@ pub(crate) fn aes_gcm_decrypt(
     use aes_gcm::aead::Aead;
 
     let cipher = aes_gcm::Aes128Gcm::new_from_slice(key)
-        .map_err(|e| new_io_other_error(format!("AES-GCM init: {}", e)))?;
+        .map_err(|e| anyhow!("AES-GCM init: {e}"))?;
     let nonce = aes_gcm::Nonce::from_slice(nonce);
     cipher
         .decrypt(
@@ -158,7 +157,7 @@ pub(crate) fn aes_gcm_decrypt(
                 aad: associated_data.unwrap_or_default(),
             },
         )
-        .map_err(|e| new_io_other_error(format!("AES-GCM decrypt: {}", e)).into())
+        .map_err(|e| anyhow!("AES-GCM decrypt: {e}"))
 }
 
 pub(crate) fn read_vmess_addr(buf: &[u8]) -> Result<(TargetAddr, usize)> {
@@ -185,7 +184,7 @@ pub(crate) fn read_vmess_addr(buf: &[u8]) -> Result<(TargetAddr, usize)> {
                 bail!("short domain bytes");
             }
             let domain = std::str::from_utf8(&rest[1..1 + len])
-                .map_err(|e| new_io_other_error(format!("invalid vmess domain: {e}")))?;
+                .map_err(|e| anyhow!("invalid vmess domain: {e}"))?;
             let target = match domain.parse::<IpAddr>() {
                 Ok(ip) => TargetAddr::Ip(SocketAddr::new(ip, port)),
                 Err(_) => TargetAddr::Domain(domain.to_string(), port),
