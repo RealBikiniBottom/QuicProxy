@@ -131,10 +131,7 @@ fn run_session_end_window() {
             lpszClassName: class_name.as_ptr(),
         };
         if RegisterClassW(&class) == 0 {
-            warn!(
-                "RegisterClassW failed: {}",
-                std::io::Error::last_os_error()
-            );
+            warn!("RegisterClassW failed: {}", std::io::Error::last_os_error());
             return;
         }
         // A hidden top-level window, not a message-only one (HWND_MESSAGE): message-only

@@ -192,7 +192,10 @@ impl StackConn {
     pub async fn add_extra_path(&self, local: SocketAddr, dst: SocketAddr) -> anyhow::Result<()> {
         match self {
             Self::Noq(c) => {
-                c.inner.authenticated().await.map_err(|e| anyhow::anyhow!("{e}"))?;
+                c.inner
+                    .authenticated()
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
                 if !c.inner.is_multipath_enabled() {
                     tracing::warn!("peer did not negotiate multipath, keeping the primary path");
                     return Ok(());
@@ -366,7 +369,8 @@ impl QuicConnection for StackConn {
             }
             #[cfg(feature = "quic-spongebob")]
             Self::Sponge(c) => {
-                let code = quinn_jls::VarInt::from_u64(error_code).unwrap_or(quinn_jls::VarInt::MAX);
+                let code =
+                    quinn_jls::VarInt::from_u64(error_code).unwrap_or(quinn_jls::VarInt::MAX);
                 c.inner.close(code, reason);
             }
             #[cfg(feature = "quic-noq")]
@@ -583,8 +587,8 @@ pub(crate) fn socket_alias(index: usize) -> std::net::IpAddr {
 fn quinn_zero_rtt_verdict(
     conn: quinn::Connection,
     stopped: impl std::future::Future<Output = Result<Option<quinn::VarInt>, quinn::StoppedError>>
-        + Send
-        + 'static,
+    + Send
+    + 'static,
 ) -> BoxFuture<'static, bool> {
     async move {
         if conn.authenticated().await.is_err() {
@@ -601,9 +605,10 @@ fn quinn_zero_rtt_verdict(
 #[cfg(feature = "quic-spongebob")]
 fn sponge_zero_rtt_verdict(
     conn: quinn_jls::Connection,
-    stopped: impl std::future::Future<Output = Result<Option<quinn_jls::VarInt>, quinn_jls::StoppedError>>
-        + Send
-        + 'static,
+    stopped: impl std::future::Future<
+        Output = Result<Option<quinn_jls::VarInt>, quinn_jls::StoppedError>,
+    > + Send
+    + 'static,
 ) -> BoxFuture<'static, bool> {
     async move {
         if conn.authenticated().await.is_err() {
@@ -621,8 +626,8 @@ fn sponge_zero_rtt_verdict(
 fn noq_zero_rtt_verdict(
     conn: noq::Connection,
     stopped: impl std::future::Future<Output = Result<Option<noq::VarInt>, noq::StoppedError>>
-        + Send
-        + 'static,
+    + Send
+    + 'static,
 ) -> BoxFuture<'static, bool> {
     async move {
         if conn.authenticated().await.is_err() {

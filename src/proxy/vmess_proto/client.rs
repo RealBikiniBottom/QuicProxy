@@ -2,9 +2,7 @@ use crate::proxy::TargetAddr;
 use crate::proxy::outbound::AnyStream;
 use crate::proxy::vmess_proto::stream;
 use crate::proxy::vmess_proto::user::{self, new_alter_id_list};
-use crate::proxy::vmess_proto::{
-    SECURITY_AES_128_GCM, SECURITY_CHACHA20_POLY1305, SECURITY_NONE,
-};
+use crate::proxy::vmess_proto::{SECURITY_AES_128_GCM, SECURITY_CHACHA20_POLY1305, SECURITY_NONE};
 
 #[derive(Clone)]
 pub struct VmessOption {

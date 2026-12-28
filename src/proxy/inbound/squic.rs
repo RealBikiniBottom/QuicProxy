@@ -9,7 +9,8 @@ use dashmap::DashMap;
 use tokio::sync::OnceCell;
 use tracing::{error, info};
 
-use crate::config::{AuthUser, InboundConfig};
+use crate::config::{AuthUser, FecConfig, FecDirectionConfig, InboundConfig};
+use crate::proxy::TlsConfig;
 use crate::proxy::inbound::context::InboundContext;
 use crate::proxy::inbound::{AnyInbound, SubUri};
 use crate::proxy::router::get_router;
@@ -19,7 +20,6 @@ use crate::proxy::squic_bridge::{
     QuicStack, SquicProtocol, serve_proxy_requests, sunny_users, to_upstream_fec,
     validate_stack_combo, warn_ignored_fec,
 };
-use crate::proxy::TlsConfig;
 use crate::utils::error::Context;
 
 const CLOSE_CODE: u64 = 263;
@@ -78,10 +78,7 @@ impl SquicInbound {
                     bail!("sunnyquic inbound '{}' requires TLS to be enabled", tag);
                 }
                 if users.is_empty() {
-                    bail!(
-                        "sunnyquic inbound '{}' requires username and password",
-                        tag
-                    );
+                    bail!("sunnyquic inbound '{}' requires username and password", tag);
                 }
             }
         }
@@ -92,7 +89,10 @@ impl SquicInbound {
             .map(|addrs| {
                 addrs
                     .iter()
-                    .map(|a| a.parse().with_context(|| format!("invalid extra_bind_addrs {a}")))
+                    .map(|a| {
+                        a.parse()
+                            .with_context(|| format!("invalid extra_bind_addrs {a}"))
+                    })
                     .collect::<anyhow::Result<Vec<_>>>()
             })
             .transpose()?
@@ -193,7 +193,10 @@ impl AnyInbound for SquicInbound {
                     });
                 }
                 Err(e) => {
-                    error!("Failed to accept {} connection: {e}", self.protocol.as_str());
+                    error!(
+                        "Failed to accept {} connection: {e}",
+                        self.protocol.as_str()
+                    );
                     break;
                 }
             }
@@ -263,10 +266,70 @@ impl AnyInbound for SquicInbound {
         if let Some(sni) = self.tls.sni.as_deref().filter(|s| !s.is_empty()) {
             uri.query("sni", sni);
         }
-        uri.query("zero_rtt", "true");
+        if self.tls.zero_rtt {
+            uri.query("zero_rtt", "true");
+        }
+        if self.min_mtu == self.initial_mtu {
+            uri.query("mtu", &self.min_mtu.to_string());
+        }
+        if let Some(alpns) = self.tls.alpns.as_ref().filter(|a| !a.is_empty()) {
+            uri.query("alpn", &alpns.join(","));
+        }
+        if let Some(cc) = self
+            .congestion_controller
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            uri.query("congestion", cc);
+        }
+        if self.stack.supports_fec()
+            && let Some(fec) = self.fec.as_ref().filter(|fec| fec_enabled(fec))
+        {
+            uri.query("fec", "true");
+            if let (Some(n), Some(k)) = (shared_fec_n(fec), shared_fec_k(fec)) {
+                uri.query("fec_n", &n.to_string());
+                uri.query("fec_k", &k.to_string());
+            }
+        }
         uri.fragment(name);
         vec![uri.finish()]
     }
+}
+
+fn fec_dir_enabled(dir: &FecDirectionConfig) -> bool {
+    dir.enable && dir.n != Some(0) && dir.redundancy != Some(0.0)
+}
+
+fn fec_enabled(fec: &FecConfig) -> bool {
+    fec.tx.as_ref().is_some_and(fec_dir_enabled) || fec.rx.as_ref().is_some_and(fec_dir_enabled)
+}
+
+fn shared_fec_dim(fec: &FecConfig, pick: impl Fn(&FecDirectionConfig) -> Option<u8>) -> Option<u8> {
+    let tx = fec
+        .tx
+        .as_ref()
+        .filter(|d| fec_dir_enabled(d))
+        .and_then(&pick);
+    let rx = fec
+        .rx
+        .as_ref()
+        .filter(|d| fec_dir_enabled(d))
+        .and_then(&pick);
+    match (tx, rx) {
+        (Some(a), Some(b)) if a == b => Some(a),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        _ => None,
+    }
+}
+
+fn shared_fec_n(fec: &FecConfig) -> Option<u8> {
+    shared_fec_dim(fec, |d| d.n)
+}
+
+fn shared_fec_k(fec: &FecConfig) -> Option<u8> {
+    shared_fec_dim(fec, |d| d.k)
 }
 
 fn conn_user(conn: &StackConn, protocol: SquicProtocol) -> Option<Arc<str>> {

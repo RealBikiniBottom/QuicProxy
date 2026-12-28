@@ -2,9 +2,9 @@
 
 mod common;
 
+use common::TestContext;
 use common::shadowquic::{client_config, jls_client_config, jls_server_config, server_config};
 use common::udp_relay::{reserve_udp_port, spawn_forward_relay, spawn_lossy_relay};
-use common::TestContext;
 use quicproxy::config::{InboundConfig, OutboundConfig};
 use quicproxy::proxy::inbound::shadowquic::ShadowQuicInbound;
 use quicproxy::proxy::inbound::sunnyquic::SunnyQuicInbound;
@@ -177,8 +177,11 @@ async fn sunnyquic_wrong_password_fails() {
         .start_proxy(server_config("user", "testpassword"), "sq_in")
         .await;
     let port = ctx.proxies[idx].port;
-    ctx.start_proxy(client_config("user", "wrong-password", port, None), "socks_in")
-        .await;
+    ctx.start_proxy(
+        client_config("user", "wrong-password", port, None),
+        "socks_in",
+    )
+    .await;
     assert!(
         http_get_failed(&ctx).await,
         "sunnyquic wrong password should fail"
@@ -192,8 +195,11 @@ async fn shadowquic_wrong_password_fails() {
         .start_proxy(jls_server_config("user", "pwd"), "sq_in")
         .await;
     let port = ctx.proxies[idx].port;
-    ctx.start_proxy(jls_client_config("user", "wrong-password", port), "socks_in")
-        .await;
+    ctx.start_proxy(
+        jls_client_config("user", "wrong-password", port),
+        "socks_in",
+    )
+    .await;
     assert!(
         http_get_failed(&ctx).await,
         "shadowquic wrong password should fail"
@@ -321,7 +327,8 @@ async fn port_hopping_changes_source_port_on_sponge() {
 #[tokio::test]
 async fn noq_multipath_opens_extra_path() {
     let extra_server_port = reserve_udp_port();
-    let extra_relay = spawn_forward_relay(SocketAddr::from(([127, 0, 0, 1], extra_server_port))).await;
+    let extra_relay =
+        spawn_forward_relay(SocketAddr::from(([127, 0, 0, 1], extra_server_port))).await;
 
     let mut ctx = TestContext::new().await;
     let mut server = server_config("user", "testpassword");
@@ -409,12 +416,7 @@ async fn fec_datagram_roundtrip(stack: &str, enable_fec: bool) -> bool {
     }
     let idx = ctx.start_proxy(server, "sq_in").await;
     let server_port = ctx.proxies[idx].port;
-    let relay = spawn_lossy_relay(
-        SocketAddr::from(([127, 0, 0, 1], server_port)),
-        500,
-        1,
-    )
-    .await;
+    let relay = spawn_lossy_relay(SocketAddr::from(([127, 0, 0, 1], server_port)), 500, 1).await;
 
     let mut client = jls_client_config("user", "pwd", relay.addr.port());
     client["outbounds"]["servers"]["sq_out"]["stack"] = json!(stack);
@@ -482,20 +484,19 @@ async fn port_hopping_keeps_stream(protocol: &str, stack: &str) {
     let mut ctx = TestContext::new().await;
     ctx.set_timeout(Duration::from_secs(20));
     let (server, client_builder): (Value, fn(u16) -> Value) = if protocol == "shadowquic" {
-        (
-            jls_server_config("user", "pwd"),
-            |port| jls_client_config("user", "pwd", port),
-        )
+        (jls_server_config("user", "pwd"), |port| {
+            jls_client_config("user", "pwd", port)
+        })
     } else {
-        (
-            server_config("user", "testpassword"),
-            |port| client_config("user", "testpassword", port, None),
-        )
+        (server_config("user", "testpassword"), |port| {
+            client_config("user", "testpassword", port, None)
+        })
     };
     let mut server = server;
     server["inbounds"]["sq_in"]["stack"] = json!(stack);
     let idx = ctx.start_proxy(server, "sq_in").await;
-    let relay = spawn_forward_relay(SocketAddr::from(([127, 0, 0, 1], ctx.proxies[idx].port))).await;
+    let relay =
+        spawn_forward_relay(SocketAddr::from(([127, 0, 0, 1], ctx.proxies[idx].port))).await;
     let mut client = client_builder(relay.addr.port());
     client["outbounds"]["servers"]["sq_out"]["stack"] = json!(stack);
     client["outbounds"]["servers"]["sq_out"]["port_hopping"] = json!({

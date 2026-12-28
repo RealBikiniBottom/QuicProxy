@@ -6,6 +6,7 @@ use crate::proxy::outbound::{init_outbounds, shutdown_outbounds, start_outbound_
 use crate::proxy::router::geoip::{init_geoip, shutdown_geoip};
 use crate::proxy::router::geoip_db::{init_geoip_db, shutdown_geoip_db};
 use crate::proxy::router::{init_router, shutdown_router};
+use crate::utils::error::Context;
 use crate::utils::interface::InterfaceManager;
 use crate::utils::logging;
 use crate::utils::ntp::{init_ntp, shutdown_ntp};
@@ -16,7 +17,6 @@ use crate::{
     dns::{init_dns, shutdown_dns},
 };
 use anyhow::Result;
-use crate::utils::error::Context;
 use std::future::Future;
 use tracing::{debug, error, info};
 

@@ -84,7 +84,8 @@ fn endpoint_with_sockets(
         .iter()
         .map(UdpSocket::local_addr)
         .collect::<io::Result<Vec<_>>>()?;
-    let runtime = noq::default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
+    let runtime =
+        noq::default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
     let endpoint = if sockets.len() == 1 {
         noq::Endpoint::new(Default::default(), config, sockets.pop().unwrap(), runtime)?
     } else {

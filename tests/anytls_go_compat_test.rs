@@ -140,11 +140,7 @@ fn custom_padding_scheme() -> NamedTempFile {
     file
 }
 
-fn spawn_go_server(
-    binaries: &GoBinaries,
-    port: u16,
-    padding_scheme: Option<&Path>,
-) -> ChildGuard {
+fn spawn_go_server(binaries: &GoBinaries, port: u16, padding_scheme: Option<&Path>) -> ChildGuard {
     let mut command = Command::new(&binaries.server);
     command
         .args(["-l", &format!("127.0.0.1:{port}"), "-p", PASSWORD])

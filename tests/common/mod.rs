@@ -389,9 +389,10 @@ impl TestContext {
 
         let mut pinned_rules = Vec::new();
         for (prev_inbound, prev_servers, prev_final) in &self.started_routes {
-            if let (Some(servers), Some(prev)) =
-                (outbounds["servers"].as_object_mut(), prev_servers.as_object())
-            {
+            if let (Some(servers), Some(prev)) = (
+                outbounds["servers"].as_object_mut(),
+                prev_servers.as_object(),
+            ) {
                 for (tag, server) in prev {
                     servers.entry(tag.clone()).or_insert_with(|| server.clone());
                 }

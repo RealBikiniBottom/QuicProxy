@@ -152,7 +152,10 @@ impl SsUsers {
                 .get(&name)
                 .is_some_and(|existing| existing.key() == new_key.as_ref());
             if !unchanged {
-                by_name.insert(name.clone(), ServerUser::new(user.username.clone(), new_key.clone()));
+                by_name.insert(
+                    name.clone(),
+                    ServerUser::new(user.username.clone(), new_key.clone()),
+                );
             }
             SsUserSnapshot::from_by_name(by_name)
         });
@@ -313,7 +316,9 @@ impl SsUdpSocket {
         let std_sock = try_create_dualstack_udpsocket(address)?;
         ensure_udp_send_buffer(&socket2::SockRef::from(&std_sock));
         let socket = UdpSocket::from_std(std_sock)?;
-        let client_ttl_ms = (idle_timeout.as_millis() as u64).saturating_mul(2).max(60_000);
+        let client_ttl_ms = (idle_timeout.as_millis() as u64)
+            .saturating_mul(2)
+            .max(60_000);
         Ok(Self {
             socket,
             ss_ctx,
@@ -484,12 +489,8 @@ impl AnyInbound for ShadowsocksInbound {
                 "shadowsocks inbound '{}' UDP listening on {}",
                 self.tag, self.address
             );
-            let ctx = InboundContext::new(
-                self.tag.clone(),
-                "shadowsocks",
-                self.idle_timeout,
-                router,
-            );
+            let ctx =
+                InboundContext::new(self.tag.clone(), "shadowsocks", self.idle_timeout, router);
             serve_udp(udp_socket, ctx, Arc::new(Notify::new())).await
         };
 
@@ -559,14 +560,35 @@ mod tests {
             CipherKind::AEAD2022_BLAKE3_AES_128_GCM,
             vec![user("alice", "pw-a")],
         );
-        let before = users.snapshot.load().by_name.get("alice").unwrap().key().as_ptr();
+        let before = users
+            .snapshot
+            .load()
+            .by_name
+            .get("alice")
+            .unwrap()
+            .key()
+            .as_ptr();
 
         users.upsert(&user("bob", "pw-b")).unwrap();
-        let after_add = users.snapshot.load().by_name.get("alice").unwrap().key().as_ptr();
+        let after_add = users
+            .snapshot
+            .load()
+            .by_name
+            .get("alice")
+            .unwrap()
+            .key()
+            .as_ptr();
         assert_eq!(before, after_add);
 
         users.upsert(&user("alice", "pw-a")).unwrap();
-        let after_same = users.snapshot.load().by_name.get("alice").unwrap().key().as_ptr();
+        let after_same = users
+            .snapshot
+            .load()
+            .by_name
+            .get("alice")
+            .unwrap()
+            .key()
+            .as_ptr();
         assert_eq!(before, after_same);
 
         users.upsert(&user("alice", "pw-a2")).unwrap();
@@ -637,19 +659,12 @@ mod tests {
         });
 
         let client_ctx = SsContext::new_shared(ServerType::Local);
-        let client_cfg = ServerConfig::new(
-            addr,
-            format!("{server_key_b64}:{alice_key_b64}"),
-            method,
-        )
-        .unwrap();
-        let mut client = ProxyClientStream::connect(
-            client_ctx,
-            &client_cfg,
-            ("example.com".to_string(), 443),
-        )
-        .await
-        .unwrap();
+        let client_cfg =
+            ServerConfig::new(addr, format!("{server_key_b64}:{alice_key_b64}"), method).unwrap();
+        let mut client =
+            ProxyClientStream::connect(client_ctx, &client_cfg, ("example.com".to_string(), 443))
+                .await
+                .unwrap();
         client.write_all(b"hello").await.unwrap();
         client.flush().await.unwrap();
         let mut reply = [0u8; 5];

@@ -124,8 +124,8 @@ pub(crate) fn aes_gcm_encrypt(
 ) -> Result<Vec<u8>> {
     use aes_gcm::aead::Aead;
 
-    let cipher = aes_gcm::Aes128Gcm::new_from_slice(key)
-        .map_err(|e| anyhow!("AES-GCM init: {e}"))?;
+    let cipher =
+        aes_gcm::Aes128Gcm::new_from_slice(key).map_err(|e| anyhow!("AES-GCM init: {e}"))?;
     let nonce = aes_gcm::Nonce::from_slice(nonce);
     cipher
         .encrypt(
@@ -146,8 +146,8 @@ pub(crate) fn aes_gcm_decrypt(
 ) -> Result<Vec<u8>> {
     use aes_gcm::aead::Aead;
 
-    let cipher = aes_gcm::Aes128Gcm::new_from_slice(key)
-        .map_err(|e| anyhow!("AES-GCM init: {e}"))?;
+    let cipher =
+        aes_gcm::Aes128Gcm::new_from_slice(key).map_err(|e| anyhow!("AES-GCM init: {e}"))?;
     let nonce = aes_gcm::Nonce::from_slice(nonce);
     cipher
         .decrypt(

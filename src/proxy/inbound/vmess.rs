@@ -29,10 +29,10 @@ use crate::proxy::vmess_proto::{
     KDF_SALT_CONST_AEAD_RESP_HEADER_PAYLOAD_KEY, KDF_SALT_CONST_VMESS_HEADER_PAYLOAD_AEAD_IV,
     KDF_SALT_CONST_VMESS_HEADER_PAYLOAD_AEAD_KEY,
     KDF_SALT_CONST_VMESS_HEADER_PAYLOAD_LENGTH_AEAD_IV,
-    KDF_SALT_CONST_VMESS_HEADER_PAYLOAD_LENGTH_AEAD_KEY, OPTION_CHUNK_STREAM,
-    SECURITY_AES_128_GCM, SECURITY_CHACHA20_POLY1305, SECURITY_NONE, VERSION, VmessBodyStream,
-    aes_gcm_decrypt, aes_gcm_encrypt, auth_id_cipher, decrypt_auth_id, new_id, parse_uuid,
-    read_vmess_addr, vmess_kdf_1_one_shot, vmess_kdf_3_one_shot,
+    KDF_SALT_CONST_VMESS_HEADER_PAYLOAD_LENGTH_AEAD_KEY, OPTION_CHUNK_STREAM, SECURITY_AES_128_GCM,
+    SECURITY_CHACHA20_POLY1305, SECURITY_NONE, VERSION, VmessBodyStream, aes_gcm_decrypt,
+    aes_gcm_encrypt, auth_id_cipher, decrypt_auth_id, new_id, parse_uuid, read_vmess_addr,
+    vmess_kdf_1_one_shot, vmess_kdf_3_one_shot,
 };
 use crate::proxy::{SourceAddr, TargetAddr};
 use crate::utils::error::Context as _;
@@ -194,8 +194,7 @@ impl TcpProtocolHandler for VmessHandler {
         meta: ConnMeta,
         _ctx: &InboundContext,
     ) -> anyhow::Result<InboundOutcome> {
-        let (body, dst, is_udp, user) =
-            accept_vmess(stream, &self.users, &self.replay).await?;
+        let (body, dst, is_udp, user) = accept_vmess(stream, &self.users, &self.replay).await?;
         if is_udp {
             let packet = Arc::new(VmessInboundPacket::new(
                 body,
@@ -288,7 +287,10 @@ impl AnyInbound for VmessInbound {
             "tls": tls,
             "sni": sni,
         });
-        vec![format!("vmess://{}", BASE64_STANDARD.encode(json.to_string()))]
+        vec![format!(
+            "vmess://{}",
+            BASE64_STANDARD.encode(json.to_string())
+        )]
     }
 }
 
@@ -410,8 +412,8 @@ async fn send_response_header<S: AsyncWrite + Unpin>(
 ) -> anyhow::Result<()> {
     let payload = [resp_v, option, 0, 0];
     let mut buf = BytesMut::with_capacity(2 + 16 + payload.len() + 16);
-    let len_key = &vmess_kdf_1_one_shot(resp_body_key, KDF_SALT_CONST_AEAD_RESP_HEADER_LEN_KEY)
-        [..16];
+    let len_key =
+        &vmess_kdf_1_one_shot(resp_body_key, KDF_SALT_CONST_AEAD_RESP_HEADER_LEN_KEY)[..16];
     let len_iv = &vmess_kdf_1_one_shot(resp_body_iv, KDF_SALT_CONST_AEAD_RESP_HEADER_LEN_IV)[..12];
     buf.extend_from_slice(&aes_gcm_encrypt(
         len_key,
@@ -419,8 +421,8 @@ async fn send_response_header<S: AsyncWrite + Unpin>(
         &(payload.len() as u16).to_be_bytes(),
         None,
     )?);
-    let key = &vmess_kdf_1_one_shot(resp_body_key, KDF_SALT_CONST_AEAD_RESP_HEADER_PAYLOAD_KEY)
-        [..16];
+    let key =
+        &vmess_kdf_1_one_shot(resp_body_key, KDF_SALT_CONST_AEAD_RESP_HEADER_PAYLOAD_KEY)[..16];
     let iv = &vmess_kdf_1_one_shot(resp_body_iv, KDF_SALT_CONST_AEAD_RESP_HEADER_PAYLOAD_IV)[..12];
     buf.extend_from_slice(&aes_gcm_encrypt(key, iv, &payload, None)?);
     stream.write_all(&buf).await?;

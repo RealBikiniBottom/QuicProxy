@@ -849,7 +849,7 @@ jobs:
 
       - name: Build Flutter APK
         working-directory: ./src/premium/quicproxy_flutter
-        run: flutter build apk --release
+        run: flutter build apk --release --target-platform android-arm,android-arm64
 
       - name: Copy APK
         run: |

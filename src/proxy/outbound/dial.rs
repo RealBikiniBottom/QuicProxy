@@ -184,7 +184,11 @@ pub async fn connect_tcp_target(
     );
 
     let connect = |addr: SocketAddr| {
-        new_tcp_stream(addr, select_outbound_interface(bind_interface, Some(addr)), None)
+        new_tcp_stream(
+            addr,
+            select_outbound_interface(bind_interface, Some(addr)),
+            None,
+        )
     };
     let result: Result<TcpStream> = match tokio::time::timeout(
         connect_timeout,
@@ -242,12 +246,16 @@ mod tests {
         let silent: SocketAddr = "192.0.2.1:443".parse().unwrap();
 
         let started = Instant::now();
-        let stream = connect_tcp_any(&[silent, open], Duration::from_millis(100), |addr| async move {
-            if addr == silent {
-                std::future::pending::<()>().await;
-            }
-            TcpStream::connect(addr).await
-        })
+        let stream = connect_tcp_any(
+            &[silent, open],
+            Duration::from_millis(100),
+            |addr| async move {
+                if addr == silent {
+                    std::future::pending::<()>().await;
+                }
+                TcpStream::connect(addr).await
+            },
+        )
         .await
         .unwrap();
 
@@ -312,9 +320,8 @@ mod tests {
         .map(|s| s.parse().unwrap())
         .collect();
 
-        let families = |ordered: &[SocketAddr]| {
-            ordered.iter().map(SocketAddr::is_ipv6).collect::<Vec<_>>()
-        };
+        let families =
+            |ordered: &[SocketAddr]| ordered.iter().map(SocketAddr::is_ipv6).collect::<Vec<_>>();
         assert_eq!(
             families(&order_addrs(addrs.clone(), false)),
             [false, true, false, true, true]

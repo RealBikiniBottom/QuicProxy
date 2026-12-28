@@ -3,14 +3,14 @@ pub mod inbound;
 pub mod observe;
 pub mod outbound;
 pub mod router;
-pub mod squic_bridge;
 pub mod shadowsocks_proto;
+pub mod squic_bridge;
 pub mod transport;
 pub mod vmess_proto;
 
 use crate::config::{InboundConfig, OutboundConfig};
-use anyhow::{Result, bail};
 use crate::utils::error::Context;
+use anyhow::{Result, bail};
 use serde::Serialize;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};

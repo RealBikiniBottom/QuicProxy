@@ -42,20 +42,14 @@ impl TlsLayer {
     ) -> anyhow::Result<Option<Self>> {
         let enabled = match policy {
             TlsPolicy::Disabled => false,
-            TlsPolicy::OptionalDefaultOff => cfg
-                .tls
-                .as_ref()
-                .is_some_and(|t| t.enable || t.enable_jls),
-            TlsPolicy::OptionalDefaultOn => cfg
-                .tls
-                .as_ref()
-                .is_none_or(|t| t.enable || t.enable_jls),
+            TlsPolicy::OptionalDefaultOff => {
+                cfg.tls.as_ref().is_some_and(|t| t.enable || t.enable_jls)
+            }
+            TlsPolicy::OptionalDefaultOn => {
+                cfg.tls.as_ref().is_none_or(|t| t.enable || t.enable_jls)
+            }
             TlsPolicy::Required => {
-                if cfg
-                    .tls
-                    .as_ref()
-                    .is_some_and(|t| !t.enable && !t.enable_jls)
-                {
+                if cfg.tls.as_ref().is_some_and(|t| !t.enable && !t.enable_jls) {
                     bail!("{label} inbound requires TLS to be enabled");
                 }
                 true

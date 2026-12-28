@@ -97,9 +97,7 @@ mod tests {
         let bracket_v6 = SubUri::new("sq", "[2001:db8::1]", 443).unwrap().finish();
         assert_eq!(bracket_v6, "sq://[2001:db8::1]:443");
 
-        let domain = SubUri::new("sq", "cdn.example.com", 8443)
-            .unwrap()
-            .finish();
+        let domain = SubUri::new("sq", "cdn.example.com", 8443).unwrap().finish();
         assert_eq!(domain, "sq://cdn.example.com:8443");
 
         for invalid in ["", "[1.2.3.4]", "bad host", "a/b", "foo:bar"] {
@@ -125,9 +123,7 @@ mod tests {
         assert_eq!(parsed.host_str(), Some("[2001:db8::1]"));
         assert_eq!(parsed.port(), Some(443));
         assert_eq!(
-            percent_decode_str(parsed.username())
-                .decode_utf8()
-                .unwrap(),
+            percent_decode_str(parsed.username()).decode_utf8().unwrap(),
             user
         );
         assert_eq!(

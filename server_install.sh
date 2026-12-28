@@ -1007,7 +1007,7 @@ generate_subscription_url() {
     if $sq_enabled; then
       tag=$(printf "%s-%02d-%s" "${SERVER_COUNTRY}" "${node_num}" "$family")
       node_num=$((node_num + 1))
-      urls+=("sq://${USERNAME}:${PASSWORD}@${uri_host}:${SQ_PORT}?sni=${sni}&zero_rtt=true#${tag}")
+      urls+=("sq://${USERNAME}:${PASSWORD}@${uri_host}:${SQ_PORT}?sni=${sni}&zero_rtt=true&mtu=1400&fec=true#${tag}")
     fi
 
     if $anytls_enabled; then

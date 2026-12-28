@@ -11,10 +11,10 @@ use crate::proxy::squic_bridge::{QuicStack, extra_path_addrs};
 use crate::utils::quic_wrap::quinn_wrap::{QuinnClient, QuinnServer, ServerConfigUpdater};
 use crate::utils::socket::socket_helpers::new_udp_socket;
 
-#[cfg(feature = "quic-spongebob")]
-use super::sponge_wrap::{SpongeClient, SpongeServer, SpongeUpdater};
 #[cfg(feature = "quic-noq")]
 use super::noq_wrap::{NoqClient, NoqServer};
+#[cfg(feature = "quic-spongebob")]
+use super::sponge_wrap::{SpongeClient, SpongeServer, SpongeUpdater};
 
 pub struct StackServer {
     inner: StackServerInner,
@@ -235,7 +235,11 @@ pub struct PreparedClient {
 }
 
 impl PreparedClient {
-    pub fn build(stack: QuicStack, params: ClientParams<'_>, extra_paths: Vec<ExtraPathConfig>) -> anyhow::Result<Self> {
+    pub fn build(
+        stack: QuicStack,
+        params: ClientParams<'_>,
+        extra_paths: Vec<ExtraPathConfig>,
+    ) -> anyhow::Result<Self> {
         match stack {
             QuicStack::Jimmy => {
                 let (cfg, sni) = QuinnClient::build_client_config(
@@ -440,10 +444,7 @@ pub async fn bind_extra_path_sockets(
     let addrs = extra_path_addrs(extra_paths)?;
     let mut sockets = Vec::with_capacity(addrs.len());
     for (path, remote) in extra_paths.iter().zip(addrs) {
-        let bind = path
-            .bind
-            .as_deref()
-            .and_then(|b| b.parse().ok());
+        let bind = path.bind.as_deref().and_then(|b| b.parse().ok());
         let socket = new_udp_socket(bind, None, Some(remote), None).await?;
         sockets.push(socket.into_std()?);
     }

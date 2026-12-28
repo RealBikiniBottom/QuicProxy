@@ -90,7 +90,10 @@ impl DirectionState {
 
     fn next_shake_u16(&mut self) -> u16 {
         let mut buf = [0u8; 2];
-        self.shake.as_mut().expect("shake initialized").read(&mut buf);
+        self.shake
+            .as_mut()
+            .expect("shake initialized")
+            .read(&mut buf);
         u16::from_be_bytes(buf)
     }
 

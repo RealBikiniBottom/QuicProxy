@@ -323,7 +323,11 @@ impl SpongeClient {
                 roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned().map(|ta| {
                     rustls::pki_types::TrustAnchor {
                         subject: ta.subject.as_ref().to_vec().into(),
-                        subject_public_key_info: ta.subject_public_key_info.as_ref().to_vec().into(),
+                        subject_public_key_info: ta
+                            .subject_public_key_info
+                            .as_ref()
+                            .to_vec()
+                            .into(),
                         name_constraints: ta
                             .name_constraints
                             .as_ref()

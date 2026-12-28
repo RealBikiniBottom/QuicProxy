@@ -4,8 +4,8 @@ pub mod stream;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
 use crate::utils::error::Context;
+use anyhow::Result;
 use async_trait::async_trait;
 // futures used via Sink/Stream supertrait methods in vmess
 use shadowsocks::{

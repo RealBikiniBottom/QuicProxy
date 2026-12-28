@@ -8,21 +8,21 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{bail, Context};
+use anyhow::{Context, bail};
 use shadowquic::config::{FecCfg, FecDirectionCfg};
 use shadowquic::msgs::socks5::{AddrOrDomain, SocksAddr, VarVec};
 use shadowquic::quic::AuthedConn;
-use shadowquic::squic::inbound::{SQServerConn, SunnyQuicUsers};
 use shadowquic::squic::SQConn;
+use shadowquic::squic::inbound::{SQServerConn, SunnyQuicUsers};
 use shadowquic::{ProxyRequest, UdpRecv, UdpSend};
 use tokio::sync::SetOnce;
 use tracing::{debug, warn};
 
 use crate::config::{AuthUser, ExtraPathConfig, FecConfig, InboundConfig, OutboundConfig};
+use crate::proxy::TargetAddr;
 use crate::proxy::inbound::context::InboundContext;
 use crate::proxy::observe::UserAccount;
 use crate::proxy::outbound::{AnyPacket, AnyStream, PacketInfo};
-use crate::proxy::TargetAddr;
 
 use self::conn::StackConn;
 
@@ -106,7 +106,9 @@ pub fn validate_stack_combo(
         bail!("stack 'noq' is not compiled in");
     }
 
-    let extra_paths = outbound.and_then(|c| c.extra_paths.as_ref()).is_some_and(|p| !p.is_empty());
+    let extra_paths = outbound
+        .and_then(|c| c.extra_paths.as_ref())
+        .is_some_and(|p| !p.is_empty());
     let extra_bind = inbound
         .and_then(|c| c.extra_bind_addrs.as_ref())
         .is_some_and(|p| !p.is_empty());
@@ -118,10 +120,8 @@ pub fn validate_stack_combo(
         bail!("multipath fields require type sunnyquic with stack noq");
     }
 
-    if let (Some(hop), true) = (
-        outbound.and_then(|c| c.port_hopping.as_ref()),
-        extra_paths,
-    ) && hop.enable
+    if let (Some(hop), true) = (outbound.and_then(|c| c.port_hopping.as_ref()), extra_paths)
+        && hop.enable
     {
         bail!("port_hopping and extra_paths cannot be enabled together");
     }
@@ -342,7 +342,9 @@ impl AnyPacket for SquicPacket {
     }
 }
 
-pub fn boxed_stream(stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static) -> AnyStream {
+pub fn boxed_stream(
+    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+) -> AnyStream {
     Box::new(stream)
 }
 

@@ -1,5 +1,5 @@
-use anyhow::{Result, bail};
 use crate::utils::error::Context;
+use anyhow::{Result, bail};
 use async_trait::async_trait;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -121,7 +121,10 @@ impl AnyOutbound for Socks5Outbound {
                     bail!("SOCKS5 proxy requested auth but no credentials provided");
                 }
             } else if buf[1] != 0x00 {
-                bail!("SOCKS5 proxy handshake failed: unsupported method {}", buf[1]);
+                bail!(
+                    "SOCKS5 proxy handshake failed: unsupported method {}",
+                    buf[1]
+                );
             }
 
             // 2. Request
@@ -204,7 +207,10 @@ impl AnyOutbound for Socks5Outbound {
                     bail!("SOCKS5 proxy requested auth but no credentials provided");
                 }
             } else if buf[1] != 0x00 {
-                bail!("SOCKS5 proxy handshake failed: unsupported method {}", buf[1]);
+                bail!(
+                    "SOCKS5 proxy handshake failed: unsupported method {}",
+                    buf[1]
+                );
             }
 
             // UDP ASSOCIATE

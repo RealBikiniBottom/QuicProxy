@@ -377,7 +377,10 @@ async fn handle_core_proxy(
 
     let status = response.status();
     let content_type = response.headers().get(header::CONTENT_TYPE).cloned();
-    let bytes = response.bytes().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|_| StatusCode::BAD_GATEWAY)?;
 
     let mut out = Response::new(Body::from(bytes));
     *out.status_mut() = status;

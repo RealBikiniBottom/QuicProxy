@@ -103,7 +103,11 @@ pub async fn serve_udp(
         let (new_tx, new_rx) = mpsc::channel::<Bytes>(UDP_SESSION_QUEUE_CAPACITY);
         sessions.insert(session_key.clone(), new_tx);
 
-        let handler = Arc::new(UdpHandler::new(adapter.clone(), new_rx, session_key.clone()));
+        let handler = Arc::new(UdpHandler::new(
+            adapter.clone(),
+            new_rx,
+            session_key.clone(),
+        ));
         let ctx = ctx.clone();
         let sessions = sessions.clone();
         let reset = reset.clone();

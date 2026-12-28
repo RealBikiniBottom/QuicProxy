@@ -1,18 +1,18 @@
 use anyhow::{Result, bail};
-use bytes::Bytes;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use bytes::Bytes;
 use quicproxy::bootstrap;
 use quicproxy::config::{Config, OutboundConfig};
 use quicproxy::proxy::TargetAddr;
 use quicproxy::proxy::observe::get_observer;
 use quicproxy::proxy::outbound::anytls::AnytlsOutbound;
-use quicproxy::proxy::outbound::sunnyquic::SunnyQuicOutbound;
 use quicproxy::proxy::outbound::shadowsocks::ShadowsocksOutbound;
+use quicproxy::proxy::outbound::sunnyquic::SunnyQuicOutbound;
 use quicproxy::proxy::outbound::trojan::TrojanOutbound;
 use quicproxy::proxy::outbound::vmess::VmessOutbound;
-use quicproxy::proxy::shadowsocks_proto::derive_aead2022_key;
 use quicproxy::proxy::outbound::{AnyOutbound, AnyStream};
+use quicproxy::proxy::shadowsocks_proto::derive_aead2022_key;
 use serde::Deserialize;
 use serde_json::json;
 use std::net::SocketAddr;
@@ -439,7 +439,11 @@ async fn udp_echo_via_trojan(
     let target = TargetAddr::Ip(udp_echo_addr);
     let packet = outbound.connect_packet(&target).await?;
     let sent = packet
-        .send_to(Bytes::copy_from_slice(payload), &TargetAddr::dummy(), &target)
+        .send_to(
+            Bytes::copy_from_slice(payload),
+            &TargetAddr::dummy(),
+            &target,
+        )
         .await?;
     if sent != payload.len() {
         bail!("short udp send: {sent} != {}", payload.len());
@@ -505,7 +509,10 @@ async fn user_api_auth_and_validation() {
         }
     }
 
-    assert_eq!(core.add_user("", "pw").await, reqwest::StatusCode::BAD_REQUEST);
+    assert_eq!(
+        core.add_user("", "pw").await,
+        reqwest::StatusCode::BAD_REQUEST
+    );
     assert_eq!(
         core.client
             .delete(format!("{}/users", core.api_base))
@@ -516,7 +523,10 @@ async fn user_api_auth_and_validation() {
             .status(),
         reqwest::StatusCode::BAD_REQUEST
     );
-    assert_eq!(core.delete_user("ghost").await, reqwest::StatusCode::NOT_FOUND);
+    assert_eq!(
+        core.delete_user("ghost").await,
+        reqwest::StatusCode::NOT_FOUND
+    );
     assert_eq!(
         core.get_user_stats(Some("ghost"), false).await,
         (reqwest::StatusCode::NOT_FOUND, None)
@@ -556,8 +566,14 @@ async fn add_update_and_delete_users_propagate_to_inbounds_and_kill_active_conne
         ("trojan", trojan_client(core.ports.trojan, "seed-pw")),
         ("anytls", anytls_client(core.ports.anytls, "seed-pw")),
         ("vmess", vmess_client(core.ports.vmess, "seed")),
-        ("shadowsocks", shadowsocks_client(core.ports.shadowsocks, "seed-pw")),
-        ("shadowquic", shadowquic_client(core.ports.shadowquic, "seed", "seed-pw")),
+        (
+            "shadowsocks",
+            shadowsocks_client(core.ports.shadowsocks, "seed-pw"),
+        ),
+        (
+            "shadowquic",
+            shadowquic_client(core.ports.shadowquic, "seed", "seed-pw"),
+        ),
     ] {
         tcp_echo_via(&client, echo_addr, b"seed")
             .await
@@ -568,8 +584,14 @@ async fn add_update_and_delete_users_propagate_to_inbounds_and_kill_active_conne
         ("trojan", trojan_client(core.ports.trojan, "alice-pw-1")),
         ("anytls", anytls_client(core.ports.anytls, "alice-pw-1")),
         ("vmess", vmess_client(core.ports.vmess, "alice")),
-        ("shadowsocks", shadowsocks_client(core.ports.shadowsocks, "alice-pw-1")),
-        ("shadowquic", shadowquic_client(core.ports.shadowquic, "alice", "alice-pw-1")),
+        (
+            "shadowsocks",
+            shadowsocks_client(core.ports.shadowsocks, "alice-pw-1"),
+        ),
+        (
+            "shadowquic",
+            shadowquic_client(core.ports.shadowquic, "alice", "alice-pw-1"),
+        ),
     ] {
         assert!(
             tcp_echo_via(&client, echo_addr, b"nope").await.is_err(),
@@ -586,8 +608,14 @@ async fn add_update_and_delete_users_propagate_to_inbounds_and_kill_active_conne
         ("trojan", trojan_client(core.ports.trojan, "alice-pw-1")),
         ("anytls", anytls_client(core.ports.anytls, "alice-pw-1")),
         ("vmess", vmess_client(core.ports.vmess, "alice")),
-        ("shadowsocks", shadowsocks_client(core.ports.shadowsocks, "alice-pw-1")),
-        ("shadowquic", shadowquic_client(core.ports.shadowquic, "alice", "alice-pw-1")),
+        (
+            "shadowsocks",
+            shadowsocks_client(core.ports.shadowsocks, "alice-pw-1"),
+        ),
+        (
+            "shadowquic",
+            shadowquic_client(core.ports.shadowquic, "alice", "alice-pw-1"),
+        ),
     ] {
         tcp_echo_via(&client, echo_addr, b"hello")
             .await
@@ -613,8 +641,14 @@ async fn add_update_and_delete_users_propagate_to_inbounds_and_kill_active_conne
     for (name, client) in [
         ("trojan", trojan_client(core.ports.trojan, "alice-pw-1")),
         ("anytls", anytls_client(core.ports.anytls, "alice-pw-1")),
-        ("shadowsocks", shadowsocks_client(core.ports.shadowsocks, "alice-pw-1")),
-        ("shadowquic", shadowquic_client(core.ports.shadowquic, "alice", "alice-pw-1")),
+        (
+            "shadowsocks",
+            shadowsocks_client(core.ports.shadowsocks, "alice-pw-1"),
+        ),
+        (
+            "shadowquic",
+            shadowquic_client(core.ports.shadowquic, "alice", "alice-pw-1"),
+        ),
     ] {
         assert!(
             tcp_echo_via(&client, echo_addr, b"old").await.is_err(),
@@ -625,8 +659,14 @@ async fn add_update_and_delete_users_propagate_to_inbounds_and_kill_active_conne
     for (name, client) in [
         ("trojan", trojan_client(core.ports.trojan, "alice-pw-2")),
         ("anytls", anytls_client(core.ports.anytls, "alice-pw-2")),
-        ("shadowsocks", shadowsocks_client(core.ports.shadowsocks, "alice-pw-2")),
-        ("shadowquic", shadowquic_client(core.ports.shadowquic, "alice", "alice-pw-2")),
+        (
+            "shadowsocks",
+            shadowsocks_client(core.ports.shadowsocks, "alice-pw-2"),
+        ),
+        (
+            "shadowquic",
+            shadowquic_client(core.ports.shadowquic, "alice", "alice-pw-2"),
+        ),
     ] {
         tcp_echo_via(&client, echo_addr, b"new")
             .await
@@ -639,7 +679,8 @@ async fn add_update_and_delete_users_propagate_to_inbounds_and_kill_active_conne
         .await
         .unwrap();
     echo_on_stream(&mut live_stream, b"hold").await.unwrap();
-    core.wait_for_user_stats("alice", |s| s.tcp_conns == 1).await;
+    core.wait_for_user_stats("alice", |s| s.tcp_conns == 1)
+        .await;
 
     assert_eq!(
         core.delete_user("alice").await,
@@ -657,7 +698,10 @@ async fn add_update_and_delete_users_propagate_to_inbounds_and_kill_active_conne
     drop(live_stream);
     drop(trojan);
 
-    assert_eq!(core.delete_user("alice").await, reqwest::StatusCode::NOT_FOUND);
+    assert_eq!(
+        core.delete_user("alice").await,
+        reqwest::StatusCode::NOT_FOUND
+    );
     assert_eq!(
         core.get_user_stats(Some("alice"), false).await,
         (reqwest::StatusCode::NOT_FOUND, None)
@@ -671,8 +715,14 @@ async fn add_update_and_delete_users_propagate_to_inbounds_and_kill_active_conne
         ("trojan", trojan_client(core.ports.trojan, "alice-pw-2")),
         ("anytls", anytls_client(core.ports.anytls, "alice-pw-2")),
         ("vmess", vmess_client(core.ports.vmess, "alice")),
-        ("shadowsocks", shadowsocks_client(core.ports.shadowsocks, "alice-pw-2")),
-        ("shadowquic", shadowquic_client(core.ports.shadowquic, "alice", "alice-pw-2")),
+        (
+            "shadowsocks",
+            shadowsocks_client(core.ports.shadowsocks, "alice-pw-2"),
+        ),
+        (
+            "shadowquic",
+            shadowquic_client(core.ports.shadowquic, "alice", "alice-pw-2"),
+        ),
     ] {
         assert!(
             tcp_echo_via(&client, echo_addr, b"gone").await.is_err(),
@@ -680,9 +730,13 @@ async fn add_update_and_delete_users_propagate_to_inbounds_and_kill_active_conne
         );
     }
 
-    tcp_echo_via(&trojan_client(core.ports.trojan, "seed-pw"), echo_addr, b"still-ok")
-        .await
-        .expect("seed should keep working after alice deletion");
+    tcp_echo_via(
+        &trojan_client(core.ports.trojan, "seed-pw"),
+        echo_addr,
+        b"still-ok",
+    )
+    .await
+    .expect("seed should keep working after alice deletion");
 
     core.stop().await;
     echo_task.abort();
@@ -696,24 +750,46 @@ async fn real_tcp_and_udp_traffic_accounting_and_clear_stats() {
     let dir = TempDir::new().unwrap();
     let core = TestCore::start(&dir.path().join("obs.db"), &dir.path().join("config.json")).await;
 
-    assert_eq!(core.add_user("alice", "alice-pw").await, reqwest::StatusCode::OK);
-    assert_eq!(core.add_user("bob", "bob-pw").await, reqwest::StatusCode::OK);
+    assert_eq!(
+        core.add_user("alice", "alice-pw").await,
+        reqwest::StatusCode::OK
+    );
+    assert_eq!(
+        core.add_user("bob", "bob-pw").await,
+        reqwest::StatusCode::OK
+    );
 
-    tcp_echo_via(&trojan_client(core.ports.trojan, "alice-pw"), tcp_echo, &vec![b'a'; 100])
-        .await
-        .unwrap();
-    tcp_echo_via(&anytls_client(core.ports.anytls, "alice-pw"), tcp_echo, &vec![b'b'; 250])
-        .await
-        .unwrap();
-    tcp_echo_via(&vmess_client(core.ports.vmess, "alice"), tcp_echo, &vec![b'c'; 75])
-        .await
-        .unwrap();
+    tcp_echo_via(
+        &trojan_client(core.ports.trojan, "alice-pw"),
+        tcp_echo,
+        &vec![b'a'; 100],
+    )
+    .await
+    .unwrap();
+    tcp_echo_via(
+        &anytls_client(core.ports.anytls, "alice-pw"),
+        tcp_echo,
+        &vec![b'b'; 250],
+    )
+    .await
+    .unwrap();
+    tcp_echo_via(
+        &vmess_client(core.ports.vmess, "alice"),
+        tcp_echo,
+        &vec![b'c'; 75],
+    )
+    .await
+    .unwrap();
     udp_echo_via_trojan(core.ports.trojan, "alice-pw", udp_echo, &vec![b'd'; 64])
         .await
         .unwrap();
-    tcp_echo_via(&trojan_client(core.ports.trojan, "bob-pw"), tcp_echo, &vec![b'e'; 333])
-        .await
-        .unwrap();
+    tcp_echo_via(
+        &trojan_client(core.ports.trojan, "bob-pw"),
+        tcp_echo,
+        &vec![b'e'; 333],
+    )
+    .await
+    .unwrap();
 
     core.wait_for_user_stats("alice", |s| {
         s.tcp_conns == 0
@@ -736,11 +812,17 @@ async fn real_tcp_and_udp_traffic_accounting_and_clear_stats() {
     let listed = core.get_users().await;
     assert!(listed.iter().any(|u| u.username == "seed"));
     assert_eq!(
-        listed.iter().find(|u| u.username == "alice").map(|u| (u.upload, u.download)),
+        listed
+            .iter()
+            .find(|u| u.username == "alice")
+            .map(|u| (u.upload, u.download)),
         Some((489, 489))
     );
     assert_eq!(
-        listed.iter().find(|u| u.username == "bob").map(|u| (u.upload, u.download)),
+        listed
+            .iter()
+            .find(|u| u.username == "bob")
+            .map(|u| (u.upload, u.download)),
         Some((333, 333))
     );
 
@@ -814,17 +896,24 @@ async fn real_tcp_and_udp_traffic_accounting_and_clear_stats() {
     let _ = live_stream.shutdown().await;
     drop(live_stream);
     drop(trojan);
-    core.wait_for_user_stats("alice", |s| s.tcp_conns == 0).await;
+    core.wait_for_user_stats("alice", |s| s.tcp_conns == 0)
+        .await;
 
     let (status, all_cleared) = core.get_user_stats(None, true).await;
     assert_eq!(status, reqwest::StatusCode::OK);
     let all_cleared = all_cleared.unwrap();
     assert_eq!(
-        all_cleared.iter().find(|u| u.username == "alice").map(|u| (u.upload, u.download)),
+        all_cleared
+            .iter()
+            .find(|u| u.username == "alice")
+            .map(|u| (u.upload, u.download)),
         Some((20, 20))
     );
     assert_eq!(
-        all_cleared.iter().find(|u| u.username == "bob").map(|u| (u.upload, u.download)),
+        all_cleared
+            .iter()
+            .find(|u| u.username == "bob")
+            .map(|u| (u.upload, u.download)),
         Some((333, 333))
     );
 
@@ -832,7 +921,12 @@ async fn real_tcp_and_udp_traffic_accounting_and_clear_stats() {
     assert_eq!(status, reqwest::StatusCode::OK);
     for stats in after_all_clear.unwrap() {
         assert_eq!(
-            (stats.upload, stats.download, stats.total_tcp, stats.total_udp),
+            (
+                stats.upload,
+                stats.download,
+                stats.total_tcp,
+                stats.total_udp
+            ),
             (0, 0, 0, 0),
             "expected cleared counters for {}",
             stats.username
@@ -855,16 +949,33 @@ async fn persisted_users_and_updated_passwords_work_on_real_inbounds_after_resta
     let core = TestCore::start(&db_path, &config_path).await;
     core.wait_for_shadowquic_ready(echo_addr).await;
 
-    assert_eq!(core.add_user("alice", "pw-old").await, reqwest::StatusCode::OK);
-    assert_eq!(core.add_user("bob", "bob-pw").await, reqwest::StatusCode::OK);
-    assert_eq!(core.add_user("alice", "pw-new").await, reqwest::StatusCode::OK);
+    assert_eq!(
+        core.add_user("alice", "pw-old").await,
+        reqwest::StatusCode::OK
+    );
+    assert_eq!(
+        core.add_user("bob", "bob-pw").await,
+        reqwest::StatusCode::OK
+    );
+    assert_eq!(
+        core.add_user("alice", "pw-new").await,
+        reqwest::StatusCode::OK
+    );
 
-    tcp_echo_via(&trojan_client(core.ports.trojan, "pw-new"), echo_addr, &vec![b'a'; 128])
-        .await
-        .unwrap();
-    tcp_echo_via(&anytls_client(core.ports.anytls, "bob-pw"), echo_addr, &vec![b'b'; 64])
-        .await
-        .unwrap();
+    tcp_echo_via(
+        &trojan_client(core.ports.trojan, "pw-new"),
+        echo_addr,
+        &vec![b'a'; 128],
+    )
+    .await
+    .unwrap();
+    tcp_echo_via(
+        &anytls_client(core.ports.anytls, "bob-pw"),
+        echo_addr,
+        &vec![b'b'; 64],
+    )
+    .await
+    .unwrap();
 
     core.wait_for_user_stats("alice", |s| {
         s.tcp_conns == 0 && s.upload == 128 && s.download == 128 && s.total_tcp == 1
@@ -875,7 +986,10 @@ async fn persisted_users_and_updated_passwords_work_on_real_inbounds_after_resta
     })
     .await;
 
-    assert_eq!(core.delete_user("bob").await, reqwest::StatusCode::NO_CONTENT);
+    assert_eq!(
+        core.delete_user("bob").await,
+        reqwest::StatusCode::NO_CONTENT
+    );
     get_observer().unwrap().log_statistics();
     core.stop().await;
 
@@ -887,7 +1001,10 @@ async fn persisted_users_and_updated_passwords_work_on_real_inbounds_after_resta
         ("trojan", trojan_client(core.ports.trojan, "pw-new")),
         ("anytls", anytls_client(core.ports.anytls, "pw-new")),
         ("vmess", vmess_client(core.ports.vmess, "alice")),
-        ("shadowquic", shadowquic_client(core.ports.shadowquic, "alice", "pw-new")),
+        (
+            "shadowquic",
+            shadowquic_client(core.ports.shadowquic, "alice", "pw-new"),
+        ),
     ] {
         tcp_echo_via(&client, echo_addr, &payload)
             .await
@@ -897,7 +1014,10 @@ async fn persisted_users_and_updated_passwords_work_on_real_inbounds_after_resta
     for (name, client) in [
         ("trojan", trojan_client(core.ports.trojan, "pw-old")),
         ("anytls", anytls_client(core.ports.anytls, "pw-old")),
-        ("shadowquic", shadowquic_client(core.ports.shadowquic, "alice", "pw-old")),
+        (
+            "shadowquic",
+            shadowquic_client(core.ports.shadowquic, "alice", "pw-old"),
+        ),
     ] {
         assert!(
             tcp_echo_via(&client, echo_addr, b"old").await.is_err(),
@@ -909,7 +1029,10 @@ async fn persisted_users_and_updated_passwords_work_on_real_inbounds_after_resta
         ("trojan", trojan_client(core.ports.trojan, "bob-pw")),
         ("anytls", anytls_client(core.ports.anytls, "bob-pw")),
         ("vmess", vmess_client(core.ports.vmess, "bob")),
-        ("shadowquic", shadowquic_client(core.ports.shadowquic, "bob", "bob-pw")),
+        (
+            "shadowquic",
+            shadowquic_client(core.ports.shadowquic, "bob", "bob-pw"),
+        ),
     ] {
         assert!(
             tcp_echo_via(&client, echo_addr, b"bob").await.is_err(),

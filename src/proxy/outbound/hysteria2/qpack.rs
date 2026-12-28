@@ -13,8 +13,8 @@
 //!   dynamic table at capacity zero unless the client advertises
 //!   SETTINGS_QPACK_MAX_TABLE_CAPACITY, which this client does not.
 
-use anyhow::{Result, bail};
 use crate::utils::error::Context;
+use anyhow::{Result, bail};
 
 /// HPACK (RFC 7541 Appendix B) Huffman table: `(code, bit length)` per
 /// symbol. Row 256 is EOS.

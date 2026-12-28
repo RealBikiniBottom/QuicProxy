@@ -100,7 +100,9 @@ impl VmessStream {
 
         let (resp_body_key, resp_body_iv): ([u8; 16], [u8; 16]) = if is_aead {
             (
-                crate::utils::sha256(&req_body_key)[..16].try_into().unwrap(),
+                crate::utils::sha256(&req_body_key)[..16]
+                    .try_into()
+                    .unwrap(),
                 crate::utils::sha256(&req_body_iv)[..16].try_into().unwrap(),
             )
         } else {
@@ -265,8 +267,10 @@ impl AsyncRead for VmessStream {
                             KDF_SALT_CONST_AEAD_RESP_HEADER_LEN_IV,
                         )[..12];
                         let enc_len = this.read_buf.split_to(18);
-                        let decrypted = aes_gcm_decrypt(len_key, len_iv, &enc_len, None)
-                            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+                        let decrypted =
+                            aes_gcm_decrypt(len_key, len_iv, &enc_len, None).map_err(|e| {
+                                io::Error::new(io::ErrorKind::InvalidData, e.to_string())
+                            })?;
                         if decrypted.len() < 2 {
                             return Poll::Ready(Err(io::Error::new(
                                 io::ErrorKind::InvalidData,
@@ -276,7 +280,8 @@ impl AsyncRead for VmessStream {
                         this.read_state = HeaderReadState::WaitingHeader(u16::from_be_bytes([
                             decrypted[0],
                             decrypted[1],
-                        ]) as usize);
+                        ])
+                            as usize);
                     }
                 }
                 HeaderReadState::WaitingHeader(header_size) => {
@@ -436,7 +441,10 @@ mod tests {
                 udp: false,
                 dst: TargetAddr::from_str2("example.com", 443).unwrap(),
             };
-            assert!(Builder::new(&opt).is_ok(), "security '{sec}' should be valid");
+            assert!(
+                Builder::new(&opt).is_ok(),
+                "security '{sec}' should be valid"
+            );
         }
     }
 

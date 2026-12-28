@@ -3,9 +3,9 @@ use crate::config::{Config, DnsServerConfig};
 use crate::proxy::observe::get_observer;
 use crate::proxy::outbound::{AnyOutbound, get_default_outbound, get_outbound_by_tag};
 use crate::proxy::{SourceAddr, TargetAddr};
+use crate::utils::error::Context;
 use crate::utils::{format_duration, now_timestamp};
 use anyhow::{Result, anyhow, bail, ensure};
-use crate::utils::error::Context;
 use bytes::Bytes;
 use dashmap::DashMap;
 use ipnet::{IpNet, Ipv4Net, Ipv6Net};
@@ -252,7 +252,10 @@ pub async fn resolve_target_all(
         TargetAddr::Ip(socket_addr) => Ok(vec![*socket_addr]),
         TargetAddr::Domain(domain, port) => {
             let ips = resolve_domain_all(domain, dns_server_for(dns_server_tag)?).await?;
-            Ok(ips.into_iter().map(|ip| SocketAddr::new(ip, *port)).collect())
+            Ok(ips
+                .into_iter()
+                .map(|ip| SocketAddr::new(ip, *port))
+                .collect())
         }
     }
 }
@@ -1030,7 +1033,11 @@ impl AnyDNS for HttpsDns {
             .map_err(|e| anyhow!("Failed to build DNS query packet: {e}"))?;
         let response = self
             .client
-            .query(&outbound, Bytes::from(packet_bytes), outbound.connect_timeout())
+            .query(
+                &outbound,
+                Bytes::from(packet_bytes),
+                outbound.connect_timeout(),
+            )
             .await?;
 
         parse_owned_packet(&response, "HTTPS response")

@@ -24,10 +24,7 @@ use crate::proxy::outbound::AnyStream;
 #[derive(Clone, Debug)]
 pub enum TransportAcceptor {
     Tcp,
-    WebSocket {
-        path: String,
-        host: Option<String>,
-    },
+    WebSocket { path: String, host: Option<String> },
 }
 
 impl TransportAcceptor {
@@ -350,14 +347,10 @@ mod tests {
 
         let tcp = TcpStream::connect(addr).await.unwrap();
         let target = TargetAddr::from_str2("127.0.0.1", addr.port()).unwrap();
-        let mut stream = wrap_transport_stream(
-            Some(&cfg),
-            &target,
-            Box::new(tcp),
-            Duration::from_secs(5),
-        )
-        .await
-        .unwrap();
+        let mut stream =
+            wrap_transport_stream(Some(&cfg), &target, Box::new(tcp), Duration::from_secs(5))
+                .await
+                .unwrap();
 
         let payload = b"hello ws acceptor";
         stream.write_all(payload).await.unwrap();
@@ -382,7 +375,11 @@ mod tests {
         let ok_server = tokio::spawn(async move {
             let (tcp, _) = listener.accept().await.unwrap();
             let res = server_acceptor.accept(Box::new(tcp)).await;
-            assert!(res.is_ok(), "query string ?ed=2048 should be accepted: {}", res.err().unwrap());
+            assert!(
+                res.is_ok(),
+                "query string ?ed=2048 should be accepted: {}",
+                res.err().unwrap()
+            );
 
             let (tcp, _) = listener.accept().await.unwrap();
             assert!(server_acceptor.accept(Box::new(tcp)).await.is_err());
@@ -397,17 +394,21 @@ mod tests {
         let tcp = TcpStream::connect(addr).await.unwrap();
         let _ = tokio_tungstenite::client_async(req_ok, tcp).await.unwrap();
 
-        let req_bad_path = "ws://cdn.example.com/other"
-            .into_client_request()
-            .unwrap();
+        let req_bad_path = "ws://cdn.example.com/other".into_client_request().unwrap();
         let tcp = TcpStream::connect(addr).await.unwrap();
-        assert!(tokio_tungstenite::client_async(req_bad_path, tcp).await.is_err());
+        assert!(
+            tokio_tungstenite::client_async(req_bad_path, tcp)
+                .await
+                .is_err()
+        );
 
-        let req_bad_host = "ws://evil.example.com/vmess"
-            .into_client_request()
-            .unwrap();
+        let req_bad_host = "ws://evil.example.com/vmess".into_client_request().unwrap();
         let tcp = TcpStream::connect(addr).await.unwrap();
-        assert!(tokio_tungstenite::client_async(req_bad_host, tcp).await.is_err());
+        assert!(
+            tokio_tungstenite::client_async(req_bad_host, tcp)
+                .await
+                .is_err()
+        );
 
         ok_server.await.unwrap();
     }
@@ -428,14 +429,10 @@ mod tests {
 
         let tcp = TcpStream::connect(addr).await.unwrap();
         let target = TargetAddr::from_str2("127.0.0.1", addr.port()).unwrap();
-        let stream = wrap_transport_stream(
-            Some(&cfg),
-            &target,
-            Box::new(tcp),
-            Duration::from_secs(5),
-        )
-        .await
-        .unwrap();
+        let stream =
+            wrap_transport_stream(Some(&cfg), &target, Box::new(tcp), Duration::from_secs(5))
+                .await
+                .unwrap();
         let (mut rd, mut wr) = tokio::io::split(stream);
 
         const CHUNK: usize = 64 * 1024;

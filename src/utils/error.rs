@@ -154,7 +154,9 @@ mod tests {
     #[test]
     fn with_context_on_option_and_anyhow() {
         let none: Option<u8> = None;
-        let err = none.with_context(|| format!("missing {}", "tag")).unwrap_err();
+        let err = none
+            .with_context(|| format!("missing {}", "tag"))
+            .unwrap_err();
         assert!(format!("{}", err).starts_with("missing tag [src/utils/error.rs:"));
 
         let inner: anyhow::Result<()> = Err(anyhow::anyhow!("inner"));

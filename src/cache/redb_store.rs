@@ -1,5 +1,5 @@
-use anyhow::{Result, bail};
 use crate::utils::error::Context;
+use anyhow::{Result, bail};
 use dashmap::DashMap;
 use redb::{
     Database, Durability, ReadableDatabase, ReadableTable, TableDefinition, TableError,

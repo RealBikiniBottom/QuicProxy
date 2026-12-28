@@ -1,7 +1,5 @@
 use super::context::{ConnMeta, InboundContext, InboundOutcome};
-use super::listener::{
-    StreamAcceptor, TcpProtocolHandler, TcpServerConfig, TlsPolicy, serve_tcp,
-};
+use super::listener::{StreamAcceptor, TcpProtocolHandler, TcpServerConfig, TlsPolicy, serve_tcp};
 use super::users::PasswordUsers;
 use crate::config::{AuthUser, InboundConfig};
 use crate::proxy::anytls_proto::*;
@@ -667,13 +665,9 @@ impl TcpProtocolHandler for AnytlsProtocolHandler {
         meta: ConnMeta,
         ctx: &InboundContext,
     ) -> Result<InboundOutcome> {
-        let prepared = InboundSession::handshake(
-            stream,
-            meta.peer_addr,
-            ctx.clone(),
-            self.users.clone(),
-        )
-        .await?;
+        let prepared =
+            InboundSession::handshake(stream, meta.peer_addr, ctx.clone(), self.users.clone())
+                .await?;
         let peer = meta.peer_addr;
         Ok(InboundOutcome::Custom(Box::pin(async move {
             if let Err(e) = InboundSession::run(prepared).await {

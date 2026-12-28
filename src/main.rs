@@ -5,12 +5,12 @@
 //! 2. Manage mode: `quicproxy --manage [-c manage.json] [--port 8080]`
 
 use anyhow::Result;
-use quicproxy::utils::error::Context;
 use axum::{Router, response::Json, routing::get};
 use clap::Parser;
 use quicproxy::bootstrap;
 use quicproxy::config::Config;
 use quicproxy::utils::elevate::{self, ElevateConfig};
+use quicproxy::utils::error::Context;
 use quicproxy::{
     api::{
         common::cors_middleware,
@@ -133,7 +133,11 @@ fn resolve_manage_config(
             .or(file_cfg.host)
             .unwrap_or_else(|| "::".to_string()),
         port: args.port.or(file_cfg.port).unwrap_or(8080),
-        password: args.password.clone().or(file_cfg.password).unwrap_or_default(),
+        password: args
+            .password
+            .clone()
+            .or(file_cfg.password)
+            .unwrap_or_default(),
         core_path,
         work_dir,
         persist_file: args

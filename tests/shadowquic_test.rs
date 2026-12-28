@@ -436,7 +436,11 @@ mod connection_reuse_test {
                     .send()
                     .await
                     .unwrap_or_else(|e| panic!("Request #{} failed: {}", i, e));
-                assert!(resp.status().is_success(), "Request #{} should return 200", i);
+                assert!(
+                    resp.status().is_success(),
+                    "Request #{} should return 200",
+                    i
+                );
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         };

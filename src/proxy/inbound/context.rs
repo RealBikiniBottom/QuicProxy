@@ -85,7 +85,10 @@ impl InboundContext {
             .instrument(span)
             .await
         {
-            error!("{} inbound '{}' TCP routing error: {:#}", self.protocol, self.tag, e);
+            error!(
+                "{} inbound '{}' TCP routing error: {:#}",
+                self.protocol, self.tag, e
+            );
         }
     }
 
@@ -117,7 +120,10 @@ impl InboundContext {
             .instrument(span)
             .await
         {
-            error!("{} inbound '{}' UDP routing error: {:#}", self.protocol, self.tag, e);
+            error!(
+                "{} inbound '{}' UDP routing error: {:#}",
+                self.protocol, self.tag, e
+            );
         }
     }
 

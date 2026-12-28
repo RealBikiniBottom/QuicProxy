@@ -137,12 +137,20 @@ impl CoreManager {
                     true
                 }
                 Err(e) => {
-                    warn!("Failed to parse existing core config {}: {}", path.display(), e);
+                    warn!(
+                        "Failed to parse existing core config {}: {}",
+                        path.display(),
+                        e
+                    );
                     false
                 }
             },
             Err(e) => {
-                warn!("Failed to read existing core config {}: {}", path.display(), e);
+                warn!(
+                    "Failed to read existing core config {}: {}",
+                    path.display(),
+                    e
+                );
                 false
             }
         }
@@ -155,7 +163,9 @@ impl CoreManager {
             return;
         }
         if !has_config {
-            warn!("core_auto_start is enabled, but no valid config.json was found; skipping auto-start");
+            warn!(
+                "core_auto_start is enabled, but no valid config.json was found; skipping auto-start"
+            );
             return;
         }
 
@@ -183,7 +193,10 @@ impl CoreManager {
                         };
                         match manager.start(req).await {
                             Ok(()) => {
-                                info!("Auto-started core on retry {}/{}", attempt, RESTORE_RETRY_ATTEMPTS);
+                                info!(
+                                    "Auto-started core on retry {}/{}",
+                                    attempt, RESTORE_RETRY_ATTEMPTS
+                                );
                                 return;
                             }
                             Err(err) => {
@@ -540,9 +553,7 @@ impl CoreManager {
     }
 
     fn push_log(&self, message: String) {
-        let timestamp = {
-            format!("{}", crate::utils::ntp::unix_time().as_millis())
-        };
+        let timestamp = { format!("{}", crate::utils::ntp::unix_time().as_millis()) };
         if let Ok(mut logs) = self.inner.logs.try_lock() {
             logs.push_back(CoreLogEntry { timestamp, message });
             while logs.len() > self.inner.max_log_lines {
@@ -643,11 +654,7 @@ mod tests {
         let temp_dir = tempfile::tempdir().unwrap();
         let persist_path = temp_dir.path().join("persist.json");
         let config_path = temp_dir.path().join("config.json");
-        std::fs::write(
-            &config_path,
-            r#"{"api":{"port":19999,"password":"pw"}}"#,
-        )
-        .unwrap();
+        std::fs::write(&config_path, r#"{"api":{"port":19999,"password":"pw"}}"#).unwrap();
 
         let store = PersistStore::new(Some(persist_path.clone()));
         let manager = CoreManager::new_with_store(

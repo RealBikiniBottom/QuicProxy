@@ -16,9 +16,9 @@ use shadowquic::squic::outbound::{
 use shadowquic::squic::{SQConn, auth_sunny, handle_udp_packet_recv};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::Mutex;
+use tokio::sync::SetOnce;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc::{Receiver, Sender};
-use tokio::sync::SetOnce;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
@@ -28,7 +28,9 @@ use crate::proxy::outbound::{
     report_outbound_unhealthy, select_outbound_interface,
 };
 use crate::proxy::squic_bridge::conn::StackConn;
-use crate::proxy::squic_bridge::endpoint::{ClientParams, PreparedClient, StackClient, bind_extra_path_sockets};
+use crate::proxy::squic_bridge::endpoint::{
+    ClientParams, PreparedClient, StackClient, bind_extra_path_sockets,
+};
 use crate::proxy::squic_bridge::{
     QuicStack, SquicProtocol, port_hopping_interval, target_to_socks, to_upstream_fec,
     validate_stack_combo, warn_ignored_fec,
@@ -103,7 +105,9 @@ async fn encode_req(req: &SQReq) -> anyhow::Result<Vec<u8>> {
         }
     }
     let mut buf = Buf(Vec::new());
-    req.encode(&mut buf).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    req.encode(&mut buf)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(buf.0)
 }
 
@@ -121,7 +125,9 @@ async fn migrate_cached_conn(
     let remote = cached.conn.remote_address();
     let iface = select_outbound_interface(bind_interface, Some(remote));
     let rebound = match new_udp_socket(None, iface, Some(remote), None).await {
-        Ok(socket) => socket.into_std().and_then(|socket| cached.client.rebind(socket)),
+        Ok(socket) => socket
+            .into_std()
+            .and_then(|socket| cached.client.rebind(socket)),
         Err(e) => Err(e),
     };
     match rebound {
@@ -146,7 +152,11 @@ async fn migrate_cached_conn(
 }
 
 impl SquicOutbound {
-    pub fn new(tag: String, cfg: &OutboundConfig, protocol: SquicProtocol) -> Result<Arc<dyn AnyOutbound>> {
+    pub fn new(
+        tag: String,
+        cfg: &OutboundConfig,
+        protocol: SquicProtocol,
+    ) -> Result<Arc<dyn AnyOutbound>> {
         let connect_timeout = cfg.connect_timeout();
         let mut tls = TlsConfig::from_outbound(cfg)?;
         tls.zero_rtt = cfg.tls.as_ref().and_then(|t| t.zero_rtt).unwrap_or(true);
@@ -244,7 +254,8 @@ impl SquicOutbound {
                 loop {
                     let wait = port_hopping_interval(interval, jitter);
                     tokio::time::sleep(Duration::from_millis(wait)).await;
-                    migrate_cached_conn(&cache, &rebind_lock, &tag, bind_interface.as_deref()).await;
+                    migrate_cached_conn(&cache, &rebind_lock, &tag, bind_interface.as_deref())
+                        .await;
                 }
             })
         });
@@ -275,7 +286,11 @@ impl SquicOutbound {
     fn report_unhealthy(&self) {
         match get_outbound_by_tag(self.tag()) {
             Ok(outbound) => report_outbound_unhealthy(&outbound),
-            Err(e) => warn!("[{}] failed to report unhealthy outbound: {}", self.tag(), e),
+            Err(e) => warn!(
+                "[{}] failed to report unhealthy outbound: {}",
+                self.tag(),
+                e
+            ),
         }
     }
 
@@ -376,7 +391,11 @@ impl SquicOutbound {
             for (path, local) in self.extra_paths.iter().zip(bound.iter().skip(1)) {
                 if let Ok(dst) = path.addr.parse::<std::net::SocketAddr>() {
                     if let Err(e) = conn.add_extra_path(*local, dst).await {
-                        warn!("[{}] failed to add extra path {}: {e}", self.tag(), path.addr);
+                        warn!(
+                            "[{}] failed to add extra path {}: {e}",
+                            self.tag(),
+                            path.addr
+                        );
                     }
                 }
             }

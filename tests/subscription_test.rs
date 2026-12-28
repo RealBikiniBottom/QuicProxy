@@ -195,10 +195,16 @@ async fn subscription_and_qr_endpoints() {
     let trojan_v4 = format!(
         "trojan://{PASSWORD}@203.0.113.7:{inbound_port}?sni=cdn.example.com&type=tcp&insecure=true#TestNode-trojan-IPv4"
     );
-    assert!(lines[0].starts_with("ss://") && lines[0].contains("[2001:db8::1]"), "{body}");
+    assert!(
+        lines[0].starts_with("ss://") && lines[0].contains("[2001:db8::1]"),
+        "{body}"
+    );
     assert_eq!(lines[1], trojan_v6, "IPv6 trojan link mismatch: {body}");
     assert!(lines[2].starts_with("vmess://"), "{body}");
-    assert!(lines[3].starts_with("ss://") && lines[3].contains("203.0.113.7"), "{body}");
+    assert!(
+        lines[3].starts_with("ss://") && lines[3].contains("203.0.113.7"),
+        "{body}"
+    );
     assert_eq!(lines[4], trojan_v4, "IPv4 trojan link mismatch: {body}");
     assert!(lines[5].starts_with("vmess://"), "{body}");
     assert!(

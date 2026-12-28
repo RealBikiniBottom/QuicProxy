@@ -73,7 +73,7 @@ APK_OUTPUT  = $(FLUTTER_DIR)/build/app/outputs/flutter-apk/app-release.apk
 flutter-apk:
 	@echo "=== Building Flutter APK (signed) ==="
 	cd $(FLUTTER_DIR) && flutter pub get
-	cd $(FLUTTER_DIR) && flutter build apk --release
+	cd $(FLUTTER_DIR) && flutter build apk --release --target-platform android-arm,android-arm64
 	@echo ""
 	@echo "✓ APK: $(APK_OUTPUT)"
 	@ls -lh $(APK_OUTPUT)

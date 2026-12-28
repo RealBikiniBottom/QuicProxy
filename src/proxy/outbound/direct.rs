@@ -1,11 +1,11 @@
 use crate::config::OutboundConfig;
-use crate::proxy::outbound::dial::DialOptions;
 use crate::dns::resolve_target;
+use crate::proxy::outbound::dial::DialOptions;
 use crate::proxy::outbound::{AnyOutbound, AnyPacket, AnyStream, PacketInfo};
 use crate::proxy::{SessionCloser, SourceAddr, TargetAddr};
+use crate::utils::error::Context;
 use crate::utils::socket::udp_recv;
 use anyhow::{Result, bail};
-use crate::utils::error::Context;
 use async_trait::async_trait;
 use bytes::Bytes;
 use dashmap::DashMap;
