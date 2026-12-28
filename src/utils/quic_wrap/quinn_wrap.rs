@@ -19,7 +19,7 @@ use tokio::sync::mpsc;
 
 use tracing::{debug, error, info, trace, warn};
 
-use crate::config::AuthUser;
+use crate::config::{AuthUser, FecConfig};
 use crate::utils::socket::socket_helpers::{
     try_create_dualstack_udpsocket, tune_quic_socket_buffers,
 };
@@ -173,6 +173,36 @@ fn make_transport_config(
     transport_config.congestion_controller_factory(cc_factory);
 
     transport_config
+}
+
+fn apply_initial_fec(server: &mut ServerConfig, fec: Option<&FecConfig>) {
+    let Some(fec) = crate::proxy::squic_bridge::to_upstream_fec(
+        fec,
+        crate::proxy::squic_bridge::QuicStack::Jimmy,
+    ) else {
+        return;
+    };
+    server
+        .initial_fec_transmit(to_initial_fec(fec.tx))
+        .initial_fec_receive(to_initial_fec(fec.rx));
+}
+
+fn apply_client_initial_fec(client: &mut ClientConfig, fec: Option<&FecConfig>) {
+    let Some(fec) = crate::proxy::squic_bridge::to_upstream_fec(
+        fec,
+        crate::proxy::squic_bridge::QuicStack::Jimmy,
+    ) else {
+        return;
+    };
+    client
+        .initial_fec_transmit(to_initial_fec(fec.tx))
+        .initial_fec_receive(to_initial_fec(fec.rx));
+}
+
+fn to_initial_fec(dir: Option<shadowquic::config::FecDirectionCfg>) -> Option<quinn::FecConfig> {
+    let dir = dir.filter(|d| d.is_initial())?;
+    let (n, k) = dir.resolved_dimensions()?;
+    quinn::FecConfig::new(n, k, Duration::from_millis(*dir.effective_flush_timeout())).ok()
 }
 
 pub struct QuinnUnistream {
@@ -353,6 +383,7 @@ pub struct ServerConfigUpdater {
     crypto: ArcSwap<quinn::rustls::ServerConfig>,
     transport_config: Arc<TransportConfig>,
     server_name: String,
+    fec: Option<FecConfig>,
 }
 
 impl ServerConfigUpdater {
@@ -362,6 +393,7 @@ impl ServerConfigUpdater {
             .map_err(|e| anyhow::anyhow!("rebuild QUIC server config: {e}"))?;
         let mut config = ServerConfig::with_crypto(Arc::new(quic));
         config.transport_config(self.transport_config.clone());
+        apply_initial_fec(&mut config, self.fec.as_ref());
         self.endpoint.set_server_config(Some(config));
         Ok(())
     }
@@ -395,6 +427,7 @@ impl QuinnServer {
         enable_mtudis: bool,
         initial_mtu: u16,
         min_mtu: u16,
+        fec: Option<FecConfig>,
     ) -> anyhow::Result<Self> {
         let server_name = sni.as_deref().unwrap_or("apple.com").to_string();
 
@@ -451,6 +484,7 @@ impl QuinnServer {
         let quic_server_config = quinn::crypto::rustls::QuicServerConfig::try_from(crypto.clone())?;
         let mut server_config = ServerConfig::with_crypto(Arc::new(quic_server_config));
         server_config.transport_config(transport_config.clone());
+        apply_initial_fec(&mut server_config, fec.as_ref());
 
         let socket = try_create_dualstack_udpsocket(addr)?;
         tune_quic_socket_buffers(&socket);
@@ -468,6 +502,7 @@ impl QuinnServer {
             crypto: ArcSwap::from_pointee(crypto),
             transport_config,
             server_name,
+            fec,
         });
 
         let (tx, rx): (
@@ -566,6 +601,7 @@ impl QuinnClient {
         enable_mtudis: bool,
         initial_mtu: u16,
         min_mtu: u16,
+        fec: Option<&FecConfig>,
     ) -> anyhow::Result<(Arc<ClientConfig>, String)> {
         let server_name = sni.unwrap_or_else(|| "apple.com".to_string());
         let mut client_crypto = if is_jls {
@@ -622,6 +658,7 @@ impl QuinnClient {
             min_mtu,
         );
         client_config.transport_config(Arc::new(transport_config));
+        apply_client_initial_fec(&mut client_config, fec);
 
         Ok((Arc::new(client_config), server_name))
     }
@@ -672,6 +709,7 @@ impl QuinnClient {
         enable_mtudis: bool,
         initial_mtu: u16,
         min_mtu: u16,
+        fec: Option<&FecConfig>,
     ) -> anyhow::Result<Self> {
         let (client_config, server_name) = Self::build_client_config(
             idle_timeout,
@@ -688,6 +726,7 @@ impl QuinnClient {
             enable_mtudis,
             initial_mtu,
             min_mtu,
+            fec,
         )?;
         Self::from_config(socket, client_config, server_name, zero_rtt, is_jls)
     }
@@ -805,6 +844,7 @@ mod tests {
             false,
             1200,
             1200,
+            None,
         )
         .unwrap();
         let server_addr = server.endpoint.local_addr().unwrap();
@@ -830,6 +870,7 @@ mod tests {
             false,
             1200,
             1200,
+            None,
         )
         .unwrap();
         let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();

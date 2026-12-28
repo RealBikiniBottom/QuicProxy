@@ -3,7 +3,7 @@ pub mod inbound;
 pub mod observe;
 pub mod outbound;
 pub mod router;
-pub mod shadowquic_udp;
+pub mod squic_bridge;
 pub mod shadowsocks_proto;
 pub mod transport;
 pub mod vmess_proto;

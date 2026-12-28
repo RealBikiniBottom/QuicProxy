@@ -310,11 +310,17 @@ async fn tcp_probe(
         .await;
         match pong {
             Ok(Ok(reply)) if reply == command(proto::CMD_PING, seq) => {
-                task.on_tcp_rtt(start.elapsed().as_secs_f64() * 1000.0);
+                // A ping started in idle latency can finish after the transfer
+                // has begun; loaded samples must not pick up that RTT.
+                if !task.phase().loaded() {
+                    task.on_tcp_rtt(start.elapsed().as_secs_f64() * 1000.0);
+                }
             }
             _ => {
                 conn = None;
-                task.on_tcp_timeout();
+                if !task.phase().loaded() {
+                    task.on_tcp_timeout();
+                }
             }
         }
     }

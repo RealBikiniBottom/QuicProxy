@@ -5,6 +5,8 @@ pub mod http;
 pub mod listener;
 pub mod mix;
 pub mod shadowquic;
+pub mod squic;
+pub mod sunnyquic;
 pub mod shadowsocks;
 pub mod socks5;
 pub mod trojan;
@@ -26,6 +28,7 @@ use crate::proxy::inbound::doh::DohInbound;
 use crate::proxy::inbound::http::HttpInbound;
 use crate::proxy::inbound::mix::MixInbound;
 use crate::proxy::inbound::shadowquic::ShadowQuicInbound;
+use crate::proxy::inbound::sunnyquic::SunnyQuicInbound;
 use crate::proxy::inbound::shadowsocks::ShadowsocksInbound;
 use crate::proxy::inbound::socks5::Socks5Inbound;
 use crate::proxy::inbound::trojan::TrojanInbound;
@@ -78,11 +81,8 @@ pub fn init_inbounds(cfg: &Config) -> anyhow::Result<mpsc::UnboundedReceiver<any
         }
 
         let inbound: Arc<dyn AnyInbound> = match protocol.as_str() {
-            "shadowquic" => Arc::new(ShadowQuicInbound::new(
-                name_clone,
-                item,
-                merged_users.clone(),
-            )?),
+            "shadowquic" => ShadowQuicInbound::new(name_clone, item, merged_users.clone())?,
+            "sunnyquic" => SunnyQuicInbound::new(name_clone, item, merged_users.clone())?,
             "socks5" => Arc::new(Socks5Inbound::new(name_clone, item)?),
             "http" => Arc::new(HttpInbound::new(name_clone, item)?),
             "mix" => Arc::new(MixInbound::new(name_clone, item)?),

@@ -866,6 +866,7 @@ impl Hysteria2Outbound {
             cfg.mtu_discoveriy,
             cfg.initial_mtu,
             cfg.min_mtu,
+            None,
         )
         .with_context(|| format!("[{}] failed to build hy2 client config", tag))?;
 
@@ -1312,6 +1313,7 @@ mod tests {
                 false,
                 1400,
                 1400,
+                None,
             )
             .unwrap();
             let client_socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();

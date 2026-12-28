@@ -239,6 +239,63 @@ mod user_management_test {
             .await
             .expect("remove-user kill test timed out after 25s");
     }
+
+    #[tokio::test]
+    async fn test_shadowquic_jls_remove_user_kills_live_connection() {
+        let mut ctx = TestContext::new().await;
+        let user = "user";
+        let pwd = "pwd";
+
+        let db_path = std::env::temp_dir().join(format!(
+            "quicproxy-shadowquic-jls-users-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&db_path);
+
+        let mut server_cfg = jls_server_config(user, pwd);
+        server_cfg["cache"] = serde_json::json!({
+            "users_cache": { "path": db_path.to_string_lossy() }
+        });
+        server_cfg["observe"] = serde_json::json!({
+            "enabled": true,
+            "cache": "users_cache",
+            "log_interval": 30
+        });
+
+        let proxy_b_idx = ctx.start_proxy(server_cfg, "sq_in").await;
+        let proxy_b_port = ctx.proxies[proxy_b_idx].port;
+
+        let mut client_cfg = jls_client_config(user, pwd, proxy_b_port);
+        client_cfg["outbounds"]["final_outbound"] = serde_json::json!("sq_out");
+        ctx.start_proxy(client_cfg, "socks_in").await;
+
+        let test_fut = async {
+            let _stream = open_proxied_stream(&ctx).await;
+
+            let observer = get_observer().expect("observer should be initialized");
+            assert!(
+                observer.remove_user(user).await.unwrap(),
+                "remove_user should report the user existed"
+            );
+
+            let second = tokio::net::TcpStream::connect(ctx.last_proxy().addr)
+                .await
+                .unwrap();
+            let reused = open_proxied_stream_on(second, &ctx, Duration::from_secs(2))
+                .await
+                .is_ok();
+            assert!(
+                !reused,
+                "a revoked JLS user must not be able to open another stream on the old connection"
+            );
+
+            let _ = std::fs::remove_file(&db_path);
+        };
+
+        tokio::time::timeout(Duration::from_secs(25), test_fut)
+            .await
+            .expect("JLS remove-user kill test timed out after 25s");
+    }
 }
 
 // ─── Connection Reuse Tests ───────────────────────────────────────────────
@@ -312,6 +369,15 @@ mod connection_reuse_test {
         .await;
     }
 
+    async fn setup_jls_reuse_chain(ctx: &mut TestContext) {
+        let proxy_b_idx = ctx
+            .start_proxy(jls_server_config("user", "pwd"), "sq_in")
+            .await;
+        let proxy_b_port = ctx.proxies[proxy_b_idx].port;
+        ctx.start_proxy(jls_client_config("user", "pwd", proxy_b_port), "socks_in")
+            .await;
+    }
+
     #[tokio::test]
     async fn test_shadowquic_connection_reuse_sequential() {
         let mut ctx = TestContext::new().await;
@@ -350,6 +416,34 @@ mod connection_reuse_test {
             "Sequential requests complete ({} requests). Check logs for 'new quic connection' count.",
             request_count
         );
+    }
+
+    #[tokio::test]
+    async fn test_shadowquic_jls_connection_reuse_sequential() {
+        let mut ctx = TestContext::new().await;
+        setup_jls_reuse_chain(&mut ctx).await;
+
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
+        let test_url = format!("http://127.0.0.1:{}/test", ctx.mock_server_http_addr.port());
+
+        let test_fut = async {
+            for i in 0..5 {
+                let resp = client
+                    .get(&test_url)
+                    .send()
+                    .await
+                    .unwrap_or_else(|e| panic!("Request #{} failed: {}", i, e));
+                assert!(resp.status().is_success(), "Request #{} should return 200", i);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+
+        tokio::time::timeout(Duration::from_secs(30), test_fut)
+            .await
+            .expect("JLS sequential connection reuse test timed out after 30s");
     }
 
     #[tokio::test]

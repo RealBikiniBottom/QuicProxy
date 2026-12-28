@@ -370,6 +370,46 @@ pub struct DnsServerConfig {
     pub client_subnet_override: bool,
 }
 
+#[derive(Debug, Deserialize, Clone, Default)]
+pub struct FecConfig {
+    pub tx: Option<FecDirectionConfig>,
+    pub rx: Option<FecDirectionConfig>,
+}
+
+#[derive(Debug, Deserialize, Clone, Default)]
+pub struct FecDirectionConfig {
+    #[serde(default = "default_true")]
+    pub enable: bool,
+    #[serde(default = "default_false")]
+    pub initial: bool,
+    #[serde(default = "default_false")]
+    pub adaptive: bool,
+    pub n: Option<u8>,
+    pub k: Option<u8>,
+    pub redundancy: Option<f64>,
+    pub flush_timeout: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, Clone, Default)]
+pub struct PortHoppingConfig {
+    #[serde(default = "default_false")]
+    pub enable: bool,
+    #[serde(default = "default_port_hopping_interval")]
+    pub interval: u64,
+    #[serde(default)]
+    pub interval_jitter: u64,
+}
+
+fn default_port_hopping_interval() -> u64 {
+    1000
+}
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct ExtraPathConfig {
+    pub addr: String,
+    pub bind: Option<String>,
+}
+
 #[derive(Debug, Deserialize, Clone)]
 pub struct InboundTlsConfig {
     #[serde(default = "default_false")]
@@ -457,7 +497,12 @@ pub struct InboundConfig {
     #[serde(default)]
     pub users: Vec<AuthUser>,
     pub udp_mod: Option<String>,
+    #[serde(alias = "cc", alias = "congestion-control")]
     pub congestion_controller: Option<String>,
+    pub stack: Option<String>,
+    pub fec: Option<FecConfig>,
+    pub extra_bind_addrs: Option<Vec<String>>,
+    pub max_path_num: Option<u32>,
 
     #[serde(default = "default_false")]
     pub gso: bool,
@@ -628,7 +673,13 @@ pub struct OutboundConfig {
     pub method: Option<String>,
     pub uuid: Option<String>,
     pub udp_mod: Option<String>,
+    #[serde(alias = "cc", alias = "congestion-control")]
     pub congestion_controller: Option<String>,
+    pub stack: Option<String>,
+    pub fec: Option<FecConfig>,
+    pub port_hopping: Option<PortHoppingConfig>,
+    pub extra_paths: Option<Vec<ExtraPathConfig>>,
+    pub max_path_num: Option<u32>,
 
     pub pool_size: Option<u16>,
     #[serde(default = "default_false")]

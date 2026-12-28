@@ -13,7 +13,7 @@ use crate::cache::Cache;
 use crate::config::AuthUser;
 use crate::proxy::inbound::apply_user_change;
 use crate::proxy::outbound::{self, AnyOutbound, OUTBOUNDS_MAP};
-use crate::proxy::shadowquic_udp::gen_sunny_auth_hash;
+use crate::proxy::squic_bridge::gen_sunny_auth_hash;
 use crate::utils::now_timestamp;
 use crate::utils::shutdown;
 use crate::utils::system::get_memory_usage;
@@ -397,7 +397,7 @@ pub fn credential_hash(protocol: &str, username: &str, password: &str) -> anyhow
             hasher.update(password.as_bytes());
             Ok(hasher.finalize().to_vec())
         }
-        "shadowquic" => Ok(gen_sunny_auth_hash(username, password).to_vec()),
+        "shadowquic" | "sunnyquic" => Ok(gen_sunny_auth_hash(username, password).to_vec()),
         "vmess" => {
             if username.is_empty() {
                 anyhow::bail!("vmess username cannot be empty");
@@ -1469,6 +1469,10 @@ mod tests {
                 .unwrap()
                 .len(),
             64
+        );
+        assert_eq!(
+            credential_hash("sunnyquic", "alice", "secret").unwrap(),
+            credential_hash("shadowquic", "alice", "secret").unwrap()
         );
         assert_eq!(
             credential_hash("vmess", "b831381d-6324-4d53-ad4f-8cda48b30811", "")

@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod shadowquic;
+pub mod udp_relay;
 
 use quicproxy::bootstrap;
 use quicproxy::config::Config;
@@ -262,7 +263,10 @@ impl TestContext {
                 .map(|v| v.eq_ignore_ascii_case("quic"))
                 .unwrap_or(false);
 
-            if protocol_type == "shadowquic" || (protocol_type == "trojan" && is_quic_transport) {
+            if protocol_type == "shadowquic"
+                || protocol_type == "sunnyquic"
+                || (protocol_type == "trojan" && is_quic_transport)
+            {
                 let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
                 port = socket.local_addr().unwrap().port();
                 inbound["port"] = serde_json::json!(port);
@@ -296,6 +300,7 @@ impl TestContext {
         let proxy_ready = async {
             loop {
                 let ready = if protocol_type == "shadowquic"
+                    || protocol_type == "sunnyquic"
                     || (protocol_type == "trojan" && is_quic_transport)
                 {
                     tokio::time::sleep(Duration::from_millis(500)).await;

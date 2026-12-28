@@ -4,7 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-default = ["quinn", "premium", "jemalloc", "mimalloc"]
+default = ["quinn", "premium", "jemalloc", "mimalloc", "quic-spongebob", "quic-noq"]
+quic-spongebob = []
+quic-noq = []
 quinn = []
 jemalloc = ["dep:tikv-jemallocator"]
 mimalloc = ["dep:mimalloc"]
@@ -91,6 +93,10 @@ tokio-tungstenite = { version = "0.28", default-features = false, features = ["h
 percent-encoding = "2"
 url = "2"
 qrcode = { version = "0.14", default-features = false }
+shadowquic = { git = "https://github.com/JimmyHuang454/shadowquic", branch = "main", default-features = false, features = ["shadowquic-quinn", "sunnyquic-noq", "ring"] }
+quinn-jls = { version = "0.5.1", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls-jls = { version = "1.3.8", default-features = false, features = ["ring", "std", "logging", "tls12"] }
+noq = { version = "1", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 
 [patch.crates-io]
 rustls = { git = "https://github.com/spongebob888/rustls-jls", branch = "jls-main" }

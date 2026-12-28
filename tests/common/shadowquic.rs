@@ -22,12 +22,12 @@ fn dns_server(server_name: &str, outbound: &str) -> Value {
     })
 }
 
-/// Server-side (inbound) config: TLS-enabled shadowquic listener + direct outbound.
+/// Server-side (inbound) config: TLS + username/password sunnyquic listener.
 pub fn server_config(username: &str, password: &str) -> Value {
     json!({
         "inbounds": {
             "sq_in": {
-                "type": "shadowquic",
+                "type": "sunnyquic",
                 "address": "127.0.0.1",
                 "port": 0,
                 "username": username,
@@ -84,7 +84,7 @@ pub fn client_config(
     udp_mod: Option<&str>,
 ) -> Value {
     let mut sq_out = json!({
-        "type": "shadowquic",
+        "type": "sunnyquic",
         "address": "127.0.0.1",
         "port": proxy_port,
         "username": username,

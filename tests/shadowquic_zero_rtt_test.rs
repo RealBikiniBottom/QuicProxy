@@ -226,6 +226,7 @@ fn quic_client(socket: std::net::UdpSocket) -> QuinnClient {
         false,
         1200,
         1200,
+        None,
     )
     .unwrap()
 }
@@ -267,6 +268,7 @@ async fn test_shadowquic_zero_rtt_survives_busy_server() {
         false,
         1200,
         1200,
+        None,
     )
     .unwrap();
     tokio::spawn(async move {

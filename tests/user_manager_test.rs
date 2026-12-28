@@ -7,7 +7,7 @@ use quicproxy::config::{Config, OutboundConfig};
 use quicproxy::proxy::TargetAddr;
 use quicproxy::proxy::observe::get_observer;
 use quicproxy::proxy::outbound::anytls::AnytlsOutbound;
-use quicproxy::proxy::outbound::shadowquic::ShadowQuicOutbound;
+use quicproxy::proxy::outbound::sunnyquic::SunnyQuicOutbound;
 use quicproxy::proxy::outbound::shadowsocks::ShadowsocksOutbound;
 use quicproxy::proxy::outbound::trojan::TrojanOutbound;
 use quicproxy::proxy::outbound::vmess::VmessOutbound;
@@ -116,10 +116,10 @@ impl TestCore {
                     "multi_user": true
                 },
                 "sq_in": {
-                    "type": "shadowquic",
+                    "type": "sunnyquic",
                     "address": "127.0.0.1",
                     "port": ports.shadowquic,
-                    "tls": { "enable": true }
+                    "tls": { "enable": true, "sni": "localhost" }
                 }
             },
             "outbounds": {
@@ -393,7 +393,7 @@ fn shadowsocks_client(port: u16, password: &str) -> Arc<dyn AnyOutbound> {
 
 fn shadowquic_client(port: u16, username: &str, password: &str) -> Arc<dyn AnyOutbound> {
     let cfg = outbound_config(json!({
-        "type": "shadowquic",
+        "type": "sunnyquic",
         "address": "127.0.0.1",
         "port": port,
         "username": username,
@@ -401,7 +401,7 @@ fn shadowquic_client(port: u16, username: &str, password: &str) -> Arc<dyn AnyOu
         "connect_timeout": 3,
         "tls": { "enable": true, "insecure": true, "sni": "localhost" }
     }));
-    ShadowQuicOutbound::new("sq_test".into(), &cfg).unwrap()
+    SunnyQuicOutbound::new("sq_test".into(), &cfg).unwrap()
 }
 
 async fn echo_on_stream(stream: &mut AnyStream, payload: &[u8]) -> Result<()> {

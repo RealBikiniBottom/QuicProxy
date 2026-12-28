@@ -11,7 +11,7 @@
 
 mod common;
 use common::TestContext;
-use common::shadowquic::{client_config, server_config};
+use common::shadowquic::{client_config, jls_client_config, jls_server_config, server_config};
 use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::net::{TcpStream, UdpSocket};
@@ -45,6 +45,20 @@ async fn setup_chain(udp_mod: &str) -> TestContext {
     )
     .await;
 
+    ctx
+}
+
+async fn setup_jls_chain(udp_mod: &str) -> TestContext {
+    let mut ctx = TestContext::new().await;
+    ctx.set_timeout(Duration::from_secs(20));
+
+    let proxy_b_idx = ctx
+        .start_proxy(jls_server_config("user", "pwd"), "sq_in")
+        .await;
+    let proxy_b_port = ctx.proxies[proxy_b_idx].port;
+    let mut client = jls_client_config("user", "pwd", proxy_b_port);
+    client["outbounds"]["servers"]["sq_out"]["udp_mod"] = serde_json::json!(udp_mod);
+    ctx.start_proxy(client, "socks_in").await;
     ctx
 }
 
@@ -99,6 +113,18 @@ async fn run_case(udp_mod: &str, scenario: impl std::future::Future<Output = ()>
 /// Basic UDP ASSOCIATE + single echo packet.
 async fn basic_echo(udp_mod: &str) {
     let ctx = setup_chain(udp_mod).await;
+    ctx.test_udp_echo().await;
+}
+
+#[tokio::test]
+async fn test_shadowquic_jls_udp_stream_basic_echo() {
+    let ctx = setup_jls_chain("stream").await;
+    ctx.test_udp_echo().await;
+}
+
+#[tokio::test]
+async fn test_shadowquic_jls_udp_datagram_basic_echo() {
+    let ctx = setup_jls_chain("datagram").await;
     ctx.test_udp_echo().await;
 }
 
@@ -324,10 +350,10 @@ fn rate_mbps(bytes: u64, elapsed: Duration) -> f64 {
 /// overflows the first UDP hop, so its "rate" measures the kernel, not the
 /// chain), and the echoed bytes prove what was actually delivered round-trip.
 async fn throughput_burst(udp_mod: &str, total_bytes: u64) {
-    // Datagrams in flight per batch (~75 KB). Relay sockets keep the OS default
-    // receive buffer (~200 KB on Linux, ~2 KB of accounting per datagram), so a
-    // larger batch measures kernel drops on that hop rather than the chain.
-    const BATCH: usize = 64;
+    // Official squic outbound associate queues hold 10 packets. A larger batch
+    // overflows that hop, drops datagrams, and then waits out THROUGHPUT_QUIET
+    // on every lost packet.
+    const BATCH: usize = 8;
 
     let ctx = setup_chain(udp_mod).await;
     let (relay_addr, udp_socket, _tcp) = new_session(&ctx).await;

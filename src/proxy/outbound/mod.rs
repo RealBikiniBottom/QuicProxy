@@ -7,6 +7,8 @@ pub mod hysteria2;
 pub mod pool;
 pub mod selector;
 pub mod shadowquic;
+pub mod squic;
+pub mod sunnyquic;
 pub mod shadowsocks;
 pub mod socks5;
 pub mod speedtest;
@@ -25,6 +27,7 @@ use hysteria2::Hysteria2Outbound;
 use selector::SelectorOutbound;
 use serde::Serialize;
 use shadowquic::ShadowQuicOutbound;
+use sunnyquic::SunnyQuicOutbound;
 use shadowsocks::ShadowsocksOutbound;
 use socks5::Socks5Outbound;
 use speedtest::SpeedtestOutbound;
@@ -83,6 +86,7 @@ pub fn init_outbounds(cfg: &Config) -> anyhow::Result<()> {
         let out_result: Arc<dyn AnyOutbound> = match protocol.as_str() {
             "direct" => DirectOutbound::new(name_str, item)?,
             "shadowquic" => ShadowQuicOutbound::new(name_str, item)?,
+            "sunnyquic" => SunnyQuicOutbound::new(name_str, item)?,
             "trojan" => TrojanOutbound::new(name_str, item)?,
             "anytls" => AnytlsOutbound::new(name_str, item)?,
             "hysteria2" | "hy2" => Hysteria2Outbound::new(name_str, item)?,

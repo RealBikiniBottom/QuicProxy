@@ -371,6 +371,9 @@ impl SpeedTestTask {
 
     fn on_tcp_rtt(&self, rtt_ms: f64) {
         let mut inner = self.lock();
+        if inner.phase.loaded() {
+            return;
+        }
         inner.current.rtt_ms = Some(rtt_ms);
         let phase = inner.phase;
         inner.total.add_rtt(phase, rtt_ms);

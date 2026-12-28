@@ -774,6 +774,10 @@ JSON5EOF
       "type": "shadowquic",
       "address": "::",
       "port": ${port},
+      "fec": {
+        "tx": { "enable": true },
+        "rx": { "enable": true }
+      },
       "tls": {
         "enable_jls": true,
         "jls_username": "${USERNAME}",
